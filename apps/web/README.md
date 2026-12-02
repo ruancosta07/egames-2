@@ -1,28 +1,36 @@
+This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
-![Slide 16_9 - 1 (3) (1)](https://github.com/user-attachments/assets/8afa230a-2941-46e6-9bb0-a615a0f532e6)
+## Getting Started
 
+First, run the development server:
 
-<div>
-  
-![TailwindCSS](https://img.shields.io/badge/tailwindcss-%2338B2AC.svg?style=for-the-badge&logo=tailwind-css&logoColor=white)
-![React](https://img.shields.io/badge/react-%2320232a.svg?style=for-the-badge&logo=react&logoColor=%2361DAFB)
-![React Query](https://img.shields.io/badge/-React%20Query-FF4154?style=for-the-badge&logo=react%20query&logoColor=white)
-![React Router](https://img.shields.io/badge/React_Router-CA4245?style=for-the-badge&logo=react-router&logoColor=white)
-</div>
+```bash
+npm run dev
+# or
+yarn dev
+# or
+pnpm dev
+# or
+bun dev
+```
 
-# Egames | Ecommerce gamer moderno
+Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
-O projeto egames é um ecommerce moderno voltado para venda de itens gamers, onde os usuário podem criar sua conta, fazer login, adicionar produtos no carrinho e em seus favoritos, além de também finalizar suas compras e avaliar os produtos comprados.
+You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
-As principais funcionalidades do projeto são:
+This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
-- Criação de conta
-- Login e recuperação de senha
-- Modo escuro e claro
-- Carrinho de compras
-- Lista de favoritos
-- Finalização das compras
-- Avaliação de produtos comprados
+## Learn More
 
-Para acessar o projeto <a href="https://ruancosta-egames-2.vercel.app/">clique aqui</a>
+To learn more about Next.js, take a look at the following resources:
 
+- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
+- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+
+You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+
+## Deploy on Vercel
+
+The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+
+Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
