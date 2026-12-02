@@ -1,0 +1,82 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform, Type } from 'class-transformer';
+import {
+  IsArray,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+import { AddressDto } from '../../users/dto/users.dto.js';
+
+export class CreateOrderItemDto {
+  @ApiProperty({ example: '550e8400-e29b-41d4-a716-446655440000' })
+  @IsUUID()
+  productId: string;
+
+  @ApiProperty({ example: 1 })
+  @Transform(({ value }) => Number(value))
+  @IsInt()
+  @Min(1)
+  quantity: number;
+}
+
+export class CreateOrderDto {
+  @ApiPropertyOptional({ type: [CreateOrderItemDto] })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CreateOrderItemDto)
+  items?: CreateOrderItemDto[];
+
+  @ApiPropertyOptional({ example: '138.99' })
+  @IsOptional()
+  @Transform(({ value }) => (value !== undefined ? String(value) : undefined))
+  @IsString()
+  total?: string;
+
+  @ApiPropertyOptional({ example: '20.00' })
+  @IsOptional()
+  @Transform(({ value }) => (value !== undefined ? String(value) : undefined))
+  @IsString()
+  discount?: string;
+}
+
+export class ConfirmOrderDto {
+  @ApiProperty({ example: 'credit_card' })
+  @IsString()
+  @IsNotEmpty()
+  paymentMethod: string;
+
+  @ApiPropertyOptional({ type: AddressDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => AddressDto)
+  shipAddress?: AddressDto;
+
+  @ApiPropertyOptional({ example: '15/12/2026' })
+  @IsOptional()
+  @IsString()
+  orderDate?: string;
+
+  @ApiPropertyOptional({ example: '15.00' })
+  @IsOptional()
+  @Transform(({ value }) => (value !== undefined ? String(value) : undefined))
+  @IsString()
+  shipTax?: string;
+
+  @ApiPropertyOptional({ example: '138.99' })
+  @IsOptional()
+  @Transform(({ value }) => (value !== undefined ? String(value) : undefined))
+  @IsString()
+  total?: string;
+
+  @ApiPropertyOptional({ example: '20.00' })
+  @IsOptional()
+  @Transform(({ value }) => (value !== undefined ? String(value) : undefined))
+  @IsString()
+  discount?: string;
+}
