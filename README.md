@@ -9,6 +9,7 @@
 ![NodeJS](https://img.shields.io/badge/node.js-6DA55F?style=for-the-badge&logo=node.js&logoColor=white)
 ![Express.js](https://img.shields.io/badge/express.js-%23404d59.svg?style=for-the-badge&logo=express&logoColor=%2361DAFB)
 ![MongoDB](https://img.shields.io/badge/MongoDB-%234ea94b.svg?style=for-the-badge&logo=mongodb&logoColor=white)
+![Turborepo](https://img.shields.io/badge/Turborepo-EF4444?style=for-the-badge&logo=turborepo&logoColor=white)
 
 </div>
 
@@ -28,27 +29,26 @@ As principais funcionalidades do projeto são:
 
 Para acessar o projeto <a href="https://ruancosta-egames-2.vercel.app/">clique aqui</a>
 
-## Estrutura do repositório
+## Estrutura do monorepo (Turborepo)
 
-- [`frontend/`](./frontend) — Aplicação React + Vite + TailwindCSS
-- [`backend/`](./backend) — API REST em Node.js + Express + MongoDB + Supabase (documentação Swagger em `/api-docs`)
+- [`apps/web`](./apps/web) — Frontend em React + Vite + TailwindCSS (`egames_front`)
+- [`apps/api`](./apps/api) — API REST em Node.js + Express + MongoDB + Supabase (`egames_api`, Swagger em `/api-docs`)
 
 ## Como executar localmente
 
-### Backend
-
 ```bash
-cd backend
+# Instalar dependências de todo o workspace
 pnpm install
-cp .env.example .env
-# Preencha as variáveis de ambiente no .env
-pnpm start
-```
 
-### Frontend
+# Configurar variáveis de ambiente da API
+cp apps/api/.env.example apps/api/.env
 
-```bash
-cd frontend
-pnpm install
+# Rodar web e api simultaneamente com Turborepo
 pnpm dev
+
+# Build de produção
+pnpm build
+
+# Lint
+pnpm lint
 ```
