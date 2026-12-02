@@ -1,0 +1,13 @@
+**/node_modules
+**/dist
+**/.next
+**/.turbo
+.git
+**/.env
+**/.env*.local
+skills
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+coverage
