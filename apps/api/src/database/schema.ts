@@ -1,0 +1,170 @@
+import { defineRelations } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import {
+  orderItems,
+  orders,
+} from '../orders/orders.schema.js';
+import {
+  productComments,
+  products,
+} from '../products/products.schema.js';
+import {
+  cartItems,
+  carts,
+  favoriteItems,
+} from '../users/user-items.schema.js';
+import {
+  oauthAccounts,
+  userAddresses,
+  users,
+} from '../users/users.schema.js';
+
+export const relations = defineRelations(
+  {
+    users,
+    oauthAccounts,
+    userAddresses,
+    carts,
+    cartItems,
+    favoriteItems,
+    products,
+    productComments,
+    orders,
+    orderItems,
+  },
+  (r) => ({
+    users: {
+      oauthAccounts: r.many.oauthAccounts({
+        from: r.users.id,
+        to: r.oauthAccounts.userId,
+      }),
+      address: r.one.userAddresses({
+        from: r.users.id,
+        to: r.userAddresses.userId,
+      }),
+      cart: r.one.carts({
+        from: r.users.id,
+        to: r.carts.userId,
+      }),
+      favoriteItems: r.many.favoriteItems({
+        from: r.users.id,
+        to: r.favoriteItems.userId,
+      }),
+      orders: r.many.orders({
+        from: r.users.id,
+        to: r.orders.userId,
+      }),
+      comments: r.many.productComments({
+        from: r.users.id,
+        to: r.productComments.userId,
+      }),
+    },
+    oauthAccounts: {
+      user: r.one.users({
+        from: r.oauthAccounts.userId,
+        to: r.users.id,
+        optional: false,
+      }),
+    },
+    userAddresses: {
+      user: r.one.users({
+        from: r.userAddresses.userId,
+        to: r.users.id,
+        optional: false,
+      }),
+    },
+    carts: {
+      user: r.one.users({
+        from: r.carts.userId,
+        to: r.users.id,
+        optional: false,
+      }),
+      items: r.many.cartItems({
+        from: r.carts.id,
+        to: r.cartItems.cartId,
+      }),
+    },
+    cartItems: {
+      cart: r.one.carts({
+        from: r.cartItems.cartId,
+        to: r.carts.id,
+        optional: false,
+      }),
+      product: r.one.products({
+        from: r.cartItems.productId,
+        to: r.products.id,
+        optional: false,
+      }),
+    },
+    favoriteItems: {
+      user: r.one.users({
+        from: r.favoriteItems.userId,
+        to: r.users.id,
+        optional: false,
+      }),
+      product: r.one.products({
+        from: r.favoriteItems.productId,
+        to: r.products.id,
+        optional: false,
+      }),
+    },
+    products: {
+      comments: r.many.productComments({
+        from: r.products.id,
+        to: r.productComments.productId,
+      }),
+      cartItems: r.many.cartItems({
+        from: r.products.id,
+        to: r.cartItems.productId,
+      }),
+      favoriteItems: r.many.favoriteItems({
+        from: r.products.id,
+        to: r.favoriteItems.productId,
+      }),
+      orderItems: r.many.orderItems({
+        from: r.products.id,
+        to: r.orderItems.productId,
+      }),
+    },
+    productComments: {
+      product: r.one.products({
+        from: r.productComments.productId,
+        to: r.products.id,
+        optional: false,
+      }),
+      user: r.one.users({
+        from: r.productComments.userId,
+        to: r.users.id,
+      }),
+    },
+    orders: {
+      user: r.one.users({
+        from: r.orders.userId,
+        to: r.users.id,
+        optional: false,
+      }),
+      items: r.many.orderItems({
+        from: r.orders.id,
+        to: r.orderItems.orderId,
+      }),
+    },
+    orderItems: {
+      order: r.one.orders({
+        from: r.orderItems.orderId,
+        to: r.orders.id,
+        optional: false,
+      }),
+      product: r.one.products({
+        from: r.orderItems.productId,
+        to: r.products.id,
+      }),
+    },
+  }),
+);
+
+export type Database = NodePgDatabase<typeof relations>;
+
+export * from '../orders/orders.schema.js';
+export * from '../products/products.schema.js';
+export * from '../users/user-items.schema.js';
+export * from '../users/users.schema.js';

@@ -1,0 +1,70 @@
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { type Database, relations } from './schema.js';
+
+describe('PostgreSQL Drizzle Relations', () => {
+  const db: Database = drizzle({
+    client: {} as never,
+    relations,
+  });
+
+  it('defines bidirectional relations for users, carts, cartItems, orders, and orderItems', () => {
+    expect(Object.keys(relations.users.relations)).toEqual(
+      expect.arrayContaining(['cart', 'orders', 'oauthAccounts', 'address']),
+    );
+    expect(Object.keys(relations.carts.relations)).toEqual(
+      expect.arrayContaining(['user', 'items']),
+    );
+    expect(Object.keys(relations.cartItems.relations)).toEqual(
+      expect.arrayContaining(['cart', 'product']),
+    );
+    expect(Object.keys(relations.orders.relations)).toEqual(
+      expect.arrayContaining(['user', 'items']),
+    );
+    expect(Object.keys(relations.orderItems.relations)).toEqual(
+      expect.arrayContaining(['order', 'product']),
+    );
+  });
+
+  it('builds PostgreSQL relational SQL from users -> cart -> items -> product and users -> orders -> items', () => {
+    const { sql: userSql } = db.query.users
+      .findFirst({
+        where: { id: '00000000-0000-0000-0000-000000000001' },
+        with: {
+          cart: {
+            with: {
+              items: {
+                with: {
+                  product: true,
+                },
+              },
+            },
+          },
+          orders: {
+            with: {
+              items: true,
+            },
+          },
+        },
+      })
+      .toSQL();
+
+    expect(userSql).toContain('from "users"');
+    expect(userSql).toContain('from "carts"');
+    expect(userSql).toContain('from "cart_items"');
+    expect(userSql).toContain('from "products"');
+    expect(userSql).toContain('from "orders"');
+    expect(userSql).toContain('from "order_items"');
+
+    const { sql: orderSql } = db.query.orders
+      .findMany({
+        where: { userId: '00000000-0000-0000-0000-000000000001' },
+        orderBy: { createdAt: 'desc' },
+        with: { items: true },
+      })
+      .toSQL();
+
+    expect(orderSql).toContain('from "orders"');
+    expect(orderSql).toContain('from "order_items"');
+    expect(orderSql).toContain('"order_id"');
+  });
+});
