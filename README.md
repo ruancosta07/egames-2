@@ -3,24 +3,22 @@
 <div>
 
 ![TailwindCSS](https://img.shields.io/badge/tailwindcss-%2338B2AC.svg?style=for-the-badge&logo=tailwind-css&logoColor=white)
-![React](https://img.shields.io/badge/react-%2320232a.svg?style=for-the-badge&logo=react&logoColor=%2361DAFB)
-![React Query](https://img.shields.io/badge/-React%20Query-FF4154?style=for-the-badge&logo=react%20query&logoColor=white)
-![React Router](https://img.shields.io/badge/React_Router-CA4245?style=for-the-badge&logo=react-router&logoColor=white)
-![NodeJS](https://img.shields.io/badge/node.js-6DA55F?style=for-the-badge&logo=node.js&logoColor=white)
-![Express.js](https://img.shields.io/badge/express.js-%23404d59.svg?style=for-the-badge&logo=express&logoColor=%2361DAFB)
-![MongoDB](https://img.shields.io/badge/MongoDB-%234ea94b.svg?style=for-the-badge&logo=mongodb&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=next.js&logoColor=white)
+![NestJS](https://img.shields.io/badge/NestJS-E0234E?style=for-the-badge&logo=nestjs&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-316192?style=for-the-badge&logo=postgresql&logoColor=white)
+![Bun](https://img.shields.io/badge/Bun-000000?style=for-the-badge&logo=bun&logoColor=white)
 ![Turborepo](https://img.shields.io/badge/Turborepo-EF4444?style=for-the-badge&logo=turborepo&logoColor=white)
 
 </div>
 
 # Egames | Ecommerce gamer moderno
 
-O projeto egames é um ecommerce moderno voltado para venda de itens gamers, onde os usuários podem criar sua conta, fazer login, adicionar produtos no carrinho e em seus favoritos, além de também finalizar suas compras e avaliar os produtos comprados.
+O projeto egames é um ecommerce moderno voltado para venda de itens gamers, onde os usuários podem criar sua conta, fazer login (email/senha ou OAuth com Google e GitHub), adicionar produtos no carrinho e em seus favoritos, além de finalizar suas compras e avaliar os produtos comprados.
 
 As principais funcionalidades do projeto são:
 
-- Criação de conta
-- Login e recuperação de senha
+- Criação de conta e autenticação via JWT ou OAuth 2.0 (Google / GitHub)
+- Recuperação de senha e emails transacionais com React Email
 - Modo escuro e claro
 - Carrinho de compras
 - Lista de favoritos
@@ -29,26 +27,32 @@ As principais funcionalidades do projeto são:
 
 Para acessar o projeto <a href="https://ruancosta-egames-2.vercel.app/">clique aqui</a>
 
-## Estrutura do monorepo (Turborepo)
+## Estrutura do monorepo (Turborepo + Bun)
 
-- [`apps/web`](./apps/web) — Frontend em React + Vite + TailwindCSS (`egames_front`)
-- [`apps/api`](./apps/api) — API REST em Node.js + Express + MongoDB + Supabase (`egames_api`, Swagger em `/api-docs`)
+- [`apps/web`](./apps/web) — Frontend em Next.js 16 + React 19 + TailwindCSS
+- [`apps/api`](./apps/api) — API REST em NestJS 12 + Drizzle ORM (PostgreSQL) + Bun + Supabase Storage
+  - Scalar API Reference em `/docs`
+  - Swagger UI em `/api-docs`
+  - OpenAPI JSON / YAML em `/openapi.json` e `/openapi.yaml`
 
 ## Como executar localmente
 
 ```bash
-# Instalar dependências de todo o workspace
-pnpm install
+# Instalar dependências de todo o workspace com Bun
+bun install
 
 # Configurar variáveis de ambiente da API
 cp apps/api/.env.example apps/api/.env
 
 # Rodar web e api simultaneamente com Turborepo
-pnpm dev
+bun dev
 
 # Build de produção
-pnpm build
+bun run build
 
 # Lint
-pnpm lint
+bun run lint
+
+# Testes
+bun run test
 ```
