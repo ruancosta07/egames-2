@@ -42,13 +42,22 @@ export const orders = pgTable(
     shipAddress: jsonb('ship_address').$type<ShipAddress>(),
     orderDate: text('order_date'),
     shipTax: numeric('ship_tax', { precision: 10, scale: 2 }),
+    reservedUntil: timestamp('reserved_until'),
+    canceledAt: timestamp('canceled_at'),
+    cancelReason: text('cancel_reason'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at')
       .defaultNow()
       .$onUpdate(() => new Date())
       .notNull(),
   },
-  (table) => [index('orders_user_id_idx').on(table.userId)],
+  (table) => [
+    index('orders_user_id_idx').on(table.userId),
+    index('orders_status_reserved_until_idx').on(
+      table.status,
+      table.reservedUntil,
+    ),
+  ],
 );
 
 export const orderItems = pgTable(

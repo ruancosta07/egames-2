@@ -18,6 +18,8 @@ export const users = pgTable('users', {
   password: text(),
   avatarUrl: text('avatar_url'),
   role: userRoleEnum().notNull().default('client'),
+  emailVerified: boolean('email_verified').notNull().default(false),
+  emailVerifiedAt: timestamp('email_verified_at'),
   twoStepsAuth: boolean('two_steps_auth').notNull().default(false),
   loginToken: text('login_token'),
   loginTokenExpiresAt: timestamp('login_token_expires_at'),
