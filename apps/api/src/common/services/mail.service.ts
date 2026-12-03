@@ -3,6 +3,10 @@ import nodemailer from 'nodemailer';
 import { createElement } from 'react';
 import { render } from 'react-email';
 import {
+  MagicLinkEmail,
+  type MagicLinkPurpose,
+} from '../../emails/magic-link-email.js';
+import {
   OrderConfirmationEmail,
   type OrderConfirmationEmailProps,
 } from '../../emails/order-confirmation-email.js';
@@ -37,6 +41,13 @@ export class MailService {
     code: string,
     name?: string,
   ): Promise<void> {
+    if (!process.env.EMAIL_KEY) {
+      this.logger.warn(
+        'EMAIL_KEY não configurada; envio do email de redefinição de senha ignorado.',
+      );
+      return;
+    }
+
     const element = createElement(PasswordResetEmail, {
       code,
       name,
@@ -52,6 +63,51 @@ export class MailService {
       from: this.getFromAddress(),
       to: email,
       subject: 'Código de verificação única - Egames',
+      html,
+      text,
+    });
+  }
+
+  async sendMagicLinkEmail(
+    email: string,
+    options: {
+      code: string;
+      magicLinkUrl: string;
+      name?: string;
+      purpose: MagicLinkPurpose;
+      expiresInMinutes?: number;
+    },
+  ): Promise<void> {
+    if (!process.env.EMAIL_KEY) {
+      this.logger.warn(
+        'EMAIL_KEY não configurada; envio do email de magic link ignorado.',
+      );
+      return;
+    }
+
+    const expiresInMinutes = options.expiresInMinutes ?? 15;
+    const subject =
+      options.purpose === 'verify-account'
+        ? 'Confirme sua conta na Egames (Magic Link + Código)'
+        : 'Seu link mágico de acesso - Egames';
+
+    const element = createElement(MagicLinkEmail, {
+      code: options.code,
+      magicLinkUrl: options.magicLinkUrl,
+      name: options.name,
+      purpose: options.purpose,
+      expiresInMinutes,
+    });
+    const [html, text] = await Promise.all([
+      render(element),
+      render(element, { plainText: true }),
+    ]);
+
+    const transporter = this.createTransporter();
+    await transporter.sendMail({
+      from: this.getFromAddress(),
+      to: email,
+      subject,
       html,
       text,
     });
