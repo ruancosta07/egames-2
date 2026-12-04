@@ -104,12 +104,17 @@ describe('OpenAPI (Swagger + Scalar) & Docs Auth', () => {
 
     expect(spec.paths['/auth/login']).toBeDefined();
     expect(spec.paths['/auth/logout']).toBeDefined();
+    expect(spec.paths['/auth/verify-email']).toBeDefined();
+    expect(spec.paths['/auth/magic-link/request']).toBeDefined();
+    expect(spec.paths['/auth/magic-link/verify']).toBeDefined();
+    expect(spec.paths['/auth/oauth/exchange']).toBeDefined();
     expect(spec.paths['/auth/google']).toBeDefined();
     expect(spec.paths['/auth/github']).toBeDefined();
     expect(spec.paths['/auth/validate-token']?.post?.security).toEqual([
       { bearer: [] },
     ]);
     expect(spec.paths['/users/me']?.get?.security).toEqual([{ bearer: [] }]);
+    expect(spec.paths['/lists']?.get?.security).toEqual([{ bearer: [] }]);
     expect(spec.paths['/orders']?.get?.security).toEqual([{ bearer: [] }]);
 
     const yamlRes = await adapter.inject({
@@ -130,6 +135,7 @@ describe('OpenAPI (Swagger + Scalar) & Docs Auth', () => {
       password: hashedPassword,
       avatarUrl: null,
       role: 'client' as const,
+      emailVerified: true,
       twoStepsAuth: false,
     };
 
@@ -157,11 +163,14 @@ describe('OpenAPI (Swagger + Scalar) & Docs Auth', () => {
       .mockImplementationOnce(() => createSelectMock([]))
       // JwtStrategy.validate -> foundUser
       .mockImplementationOnce(() => createSelectMock([userRow]))
-      // UsersService.getAccount -> user + address/cart/favorites/orders/oauth
+      // UsersService.getAccount -> user + address/cart/favorites/lists/orders/oauth
       .mockImplementationOnce(() => createSelectMock([userRow]))
       .mockImplementation(() => createSelectMock([]));
     dbMock.query = {
       orders: {
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+      userLists: {
         findMany: vi.fn().mockResolvedValue([]),
       },
     };

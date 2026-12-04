@@ -25,17 +25,24 @@ interface SwaggerClientResponseLike {
   obj?: Record<string, unknown>;
 }
 
+const AUTH_SESSION_URL_PATTERN =
+  /\/auth\/(?:login|verify-email|magic-link\/verify|oauth\/exchange|(?:google|github)\/callback)(?:$|\?)/;
+
 export function setupApiDocs(app: NestNodeApplication): void {
   const swaggerConfig = new DocumentBuilder()
     .setTitle('Egames API')
     .setDescription(
-      'Documentação da API Egames (NestJS 12 + Drizzle ORM + Bun) para catálogo gamer, autenticação (JWT + Google/GitHub OAuth), carrinho, favoritos e pedidos.\n\n' +
-        '**Autenticação automática na documentação:** ao executar `POST /auth/login` aqui pelo Swagger UI ou pelo Scalar, o JWT retornado é aplicado automaticamente nas rotas protegidas. Para encerrar a sessão, execute `POST /auth/logout` (ou use o botão **Authorize / Logout**).',
+      'Documentação da API Egames (NestJS 12 + Drizzle ORM + Redis + Bun) para catálogo gamer, autenticação (JWT, Magic Link + código, bloqueio progressivo, rate limit e Google/GitHub OAuth seguro), carrinho, favoritos, listas personalizadas e pedidos.\n\n' +
+        '**Autenticação automática na documentação:** ao executar `POST /auth/login`, `POST /auth/magic-link/verify`, `POST /auth/verify-email` ou `POST /auth/oauth/exchange` aqui pelo Swagger UI ou pelo Scalar, o JWT retornado é aplicado automaticamente nas rotas protegidas. Para encerrar a sessão, execute `POST /auth/logout` (ou use o botão **Authorize / Logout**).',
     )
     .setVersion('2.0.0')
     .addServer('/', 'Servidor atual')
-    .addTag('Auth', 'Registro, login, logout, recuperação de senha e OAuth 2.0')
+    .addTag(
+      'Auth',
+      'Registro, validação por Magic Link/código, login, bloqueio Redis, recuperação de senha e OAuth 2.0 seguro',
+    )
     .addTag('Users', 'Perfil, endereço, carrinho e favoritos')
+    .addTag('Lists', 'Listas personalizadas de desejos e montagens')
     .addTag('Products', 'Catálogo, busca, vendas, imagens e avaliações')
     .addTag('Orders', 'Pedidos e checkout')
     .addBearerAuth(
@@ -46,7 +53,7 @@ export function setupApiDocs(app: NestNodeApplication): void {
         in: 'header',
         name: 'Authorization',
         description:
-          'Informe o token JWT manualmente ou faça login em POST /auth/login para autorização automática',
+          'Informe o token JWT manualmente ou faça login em POST /auth/login (ou Magic Link) para autorização automática',
       },
       'bearer',
     )
@@ -67,11 +74,7 @@ export function setupApiDocs(app: NestNodeApplication): void {
         const win = globalThis as unknown as SwaggerWindowUiLike;
         const url = res?.url ?? '';
 
-        if (
-          res?.ok &&
-          (/\/auth\/login(?:$|\?)/.test(url) ||
-            /\/auth\/(?:google|github)\/callback(?:$|\?)/.test(url))
-        ) {
+        if (res?.ok && AUTH_SESSION_URL_PATTERN.test(url)) {
           let data = res.obj;
           if (!data && typeof res.text === 'string') {
             try {
@@ -117,10 +120,7 @@ export function setupApiDocs(app: NestNodeApplication): void {
       }
 
       const url = request?.url ?? '';
-      if (
-        /\/auth\/login(?:$|\?)/.test(url) ||
-        /\/auth\/(?:google|github)\/callback(?:$|\?)/.test(url)
-      ) {
+      if (AUTH_SESSION_URL_PATTERN.test(url)) {
         try {
           const data = (await response.json()) as Record<string, unknown>;
           if (data && typeof data.token === 'string') {
