@@ -17,6 +17,7 @@ import { AdminGuard } from '../common/guards/admin.guard.js';
 import { AuthGuard } from '../common/guards/auth.guard.js';
 import type { JwtUserPayload } from '../common/types/auth.types.js';
 import {
+  AddToCartDto,
   DeleteAccountDto,
   PasswordDto,
   ProductRefDto,
@@ -38,7 +39,9 @@ export class UsersController {
     return this.usersService.getUserCount();
   }
 
-  @ApiOperation({ summary: 'Retorna perfil, endereço, carrinho, favoritos e pedidos da conta' })
+  @ApiOperation({
+    summary: 'Retorna perfil, endereço, carrinho, favoritos e pedidos da conta',
+  })
   @UseGuards(AuthGuard)
   @Get('me')
   getAccount(@CurrentUser() user: JwtUserPayload) {
@@ -95,18 +98,21 @@ export class UsersController {
     return this.usersService.getCart(user.id);
   }
 
-  @ApiOperation({ summary: 'Adiciona um produto ao carrinho' })
+  @ApiOperation({
+    summary:
+      'Adiciona um produto ao carrinho de forma transacional validando estoque disponível',
+  })
   @UseGuards(AuthGuard)
   @Post('me/cart')
   @HttpCode(HttpStatus.OK)
-  addToCart(
-    @CurrentUser() user: JwtUserPayload,
-    @Body() dto: ProductRefDto,
-  ) {
-    return this.usersService.addToCart(user.id, dto.productId);
+  addToCart(@CurrentUser() user: JwtUserPayload, @Body() dto: AddToCartDto) {
+    return this.usersService.addToCart(user.id, dto.productId, dto.quantity);
   }
 
-  @ApiOperation({ summary: 'Atualiza a quantidade de um item no carrinho' })
+  @ApiOperation({
+    summary:
+      'Atualiza a quantidade de um item no carrinho de forma transacional validando estoque',
+  })
   @UseGuards(AuthGuard)
   @Patch('me/cart')
   updateCartItem(
@@ -154,7 +160,10 @@ export class UsersController {
     return this.usersService.removeFromFavorites(user.id, productId);
   }
 
-  @ApiOperation({ summary: 'Move um produto dos favoritos para o carrinho' })
+  @ApiOperation({
+    summary:
+      'Move um produto dos favoritos para o carrinho validando estoque em transação',
+  })
   @UseGuards(AuthGuard)
   @Post('me/favorites/:productId/move-to-cart')
   @HttpCode(HttpStatus.OK)

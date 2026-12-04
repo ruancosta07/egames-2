@@ -7,15 +7,34 @@ describe('PostgreSQL Drizzle Relations', () => {
     relations,
   });
 
-  it('defines bidirectional relations for users, carts, cartItems, orders, and orderItems', () => {
+  it('defines bidirectional relations for users, carts, favorites, lists, and orders', () => {
     expect(Object.keys(relations.users.relations)).toEqual(
-      expect.arrayContaining(['cart', 'orders', 'oauthAccounts', 'address']),
+      expect.arrayContaining([
+        'cart',
+        'favorites',
+        'lists',
+        'orders',
+        'oauthAccounts',
+        'address',
+      ]),
     );
     expect(Object.keys(relations.carts.relations)).toEqual(
       expect.arrayContaining(['user', 'items']),
     );
     expect(Object.keys(relations.cartItems.relations)).toEqual(
       expect.arrayContaining(['cart', 'product']),
+    );
+    expect(Object.keys(relations.favorites.relations)).toEqual(
+      expect.arrayContaining(['user', 'items']),
+    );
+    expect(Object.keys(relations.favoriteItems.relations)).toEqual(
+      expect.arrayContaining(['favorite', 'product']),
+    );
+    expect(Object.keys(relations.userLists.relations)).toEqual(
+      expect.arrayContaining(['user', 'items']),
+    );
+    expect(Object.keys(relations.userListItems.relations)).toEqual(
+      expect.arrayContaining(['list', 'product']),
     );
     expect(Object.keys(relations.orders.relations)).toEqual(
       expect.arrayContaining(['user', 'items']),
@@ -25,12 +44,30 @@ describe('PostgreSQL Drizzle Relations', () => {
     );
   });
 
-  it('builds PostgreSQL relational SQL from users -> cart -> items -> product and users -> orders -> items', () => {
+  it('builds PostgreSQL relational SQL from users -> cart/favorites/lists/orders -> items', () => {
     const { sql: userSql } = db.query.users
       .findFirst({
         where: { id: '00000000-0000-0000-0000-000000000001' },
         with: {
           cart: {
+            with: {
+              items: {
+                with: {
+                  product: true,
+                },
+              },
+            },
+          },
+          favorites: {
+            with: {
+              items: {
+                with: {
+                  product: true,
+                },
+              },
+            },
+          },
+          lists: {
             with: {
               items: {
                 with: {
@@ -51,6 +88,10 @@ describe('PostgreSQL Drizzle Relations', () => {
     expect(userSql).toContain('from "users"');
     expect(userSql).toContain('from "carts"');
     expect(userSql).toContain('from "cart_items"');
+    expect(userSql).toContain('from "favorites"');
+    expect(userSql).toContain('from "favorite_items"');
+    expect(userSql).toContain('from "user_lists"');
+    expect(userSql).toContain('from "user_list_items"');
     expect(userSql).toContain('from "products"');
     expect(userSql).toContain('from "orders"');
     expect(userSql).toContain('from "order_items"');

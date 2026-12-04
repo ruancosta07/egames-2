@@ -5,154 +5,53 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { InjectDrizzle } from '@nestjs/drizzle';
 import bcrypt from 'bcrypt';
-import { and, desc, eq, sql } from 'drizzle-orm';
-import {
-  cartItems,
-  carts,
-  type Database,
-  favoriteItems,
-  oauthAccounts,
-  products,
-  userAddresses,
-  users,
-} from '../database/schema.js';
 import {
   DeleteAccountDto,
   UpdateAccountDto,
   UpdateCartItemDto,
 } from './dto/users.dto.js';
+import { UsersRepository } from './users.repository.js';
 
 @Injectable()
 export class UsersService {
-  constructor(@InjectDrizzle() private readonly db: Database) {}
-
-  private async getOrCreateCartId(
-    userId: string,
-    executor: Pick<Database, 'select' | 'insert'> = this.db,
-  ): Promise<string> {
-    const [existingCart] = await executor
-      .select({ id: carts.id })
-      .from(carts)
-      .where(eq(carts.userId, userId))
-      .limit(1);
-
-    if (existingCart) {
-      return existingCart.id;
-    }
-
-    await executor
-      .insert(carts)
-      .values({ userId })
-      .onConflictDoNothing({ target: carts.userId });
-
-    const [createdCart] = await executor
-      .select({ id: carts.id })
-      .from(carts)
-      .where(eq(carts.userId, userId))
-      .limit(1);
-
-    return createdCart.id;
-  }
+  constructor(private readonly usersRepository: UsersRepository) {}
 
   async getUserCount(): Promise<{ count: number }> {
-    const [{ count }] = await this.db
-      .select({ count: sql<number>`cast(count(*) as integer)` })
-      .from(users);
-
+    const count = await this.usersRepository.countUsers();
     return { count };
   }
 
   async getAddress(userId: string) {
-    const [address] = await this.db
-      .select({
-        cep: userAddresses.cep,
-        logradouro: userAddresses.logradouro,
-        complemento: userAddresses.complemento,
-        bairro: userAddresses.bairro,
-        cidade: userAddresses.cidade,
-        estado: userAddresses.estado,
-        numero: userAddresses.numero,
-      })
-      .from(userAddresses)
-      .where(eq(userAddresses.userId, userId))
-      .limit(1);
-
-    return address ?? null;
+    return this.usersRepository.findAddressByUserId(userId);
   }
 
   async getCart(userId: string) {
-    return this.db
-      .select({
-        id: products.id,
-        title: products.title,
-        price: products.price,
-        oldPrice: products.oldPrice,
-        images: products.images,
-        slug: products.slug,
-        quantity: cartItems.quantity,
-      })
-      .from(cartItems)
-      .innerJoin(carts, eq(cartItems.cartId, carts.id))
-      .innerJoin(products, eq(cartItems.productId, products.id))
-      .where(eq(carts.userId, userId))
-      .orderBy(desc(cartItems.createdAt));
+    return this.usersRepository.findCartItemsByUserId(userId);
   }
 
   async getFavorites(userId: string) {
-    return this.db
-      .select({
-        id: products.id,
-        title: products.title,
-        price: products.price,
-        oldPrice: products.oldPrice,
-        images: products.images,
-        slug: products.slug,
-      })
-      .from(favoriteItems)
-      .innerJoin(products, eq(favoriteItems.productId, products.id))
-      .where(eq(favoriteItems.userId, userId))
-      .orderBy(desc(favoriteItems.createdAt));
+    return this.usersRepository.findFavoriteItemsByUserId(userId);
   }
 
   async getOrders(userId: string) {
-    return this.db.query.orders.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'desc' },
-      with: { items: true },
-    });
+    return this.usersRepository.findOrdersWithItemsByUserId(userId);
   }
 
   async getAccount(userId: string) {
-    const [user] = await this.db
-      .select({
-        id: users.id,
-        email: users.email,
-        name: users.name,
-        avatarUrl: users.avatarUrl,
-        password: users.password,
-        role: users.role,
-        twoStepsAuth: users.twoStepsAuth,
-      })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-
+    const user = await this.usersRepository.findAccountProfileById(userId);
     if (!user) {
       throw new NotFoundException('Usuário não encontrado');
     }
 
-    const [adress, cart, favorites, userOrders, linkedAccounts] =
+    const [adress, cart, favorites, lists, userOrders, oauthProviders] =
       await Promise.all([
         this.getAddress(userId),
         this.getCart(userId),
         this.getFavorites(userId),
+        this.usersRepository.findListsWithItemsByUserId(userId),
         this.getOrders(userId),
-        this.db
-          .select({ provider: oauthAccounts.provider })
-          .from(oauthAccounts)
-          .where(eq(oauthAccounts.userId, userId)),
+        this.usersRepository.findOAuthProvidersByUserId(userId),
       ]);
 
     return {
@@ -161,109 +60,45 @@ export class UsersService {
       name: user.name,
       avatarUrl: user.avatarUrl,
       role: user.role,
+      emailVerified: Boolean(user.emailVerified),
       hasPassword: Boolean(user.password),
-      oauthProviders: linkedAccounts.map((account) => account.provider),
+      oauthProviders,
       adress,
       preferences: {
         twoStepsAuth: user.twoStepsAuth,
       },
       cart,
       favorites,
+      lists,
       orders: userOrders,
     };
   }
 
   async updateAccount(userId: string, dto: UpdateAccountDto) {
-    const [user] = await this.db
-      .select({ id: users.id, email: users.email })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-
+    const user = await this.usersRepository.findByIdMinimal(userId);
     if (!user) {
       throw new NotFoundException('Usuário não encontrado');
     }
 
     if (dto.email && dto.email !== user.email) {
-      const [emailTaken] = await this.db
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.email, dto.email))
-        .limit(1);
-
-      if (emailTaken) {
+      const emailTakenId = await this.usersRepository.findIdByEmail(dto.email);
+      if (emailTakenId) {
         throw new ConflictException('Esse email já está em uso');
       }
     }
 
-    await this.db.transaction(async (tx) => {
-      if (
-        dto.name !== undefined ||
-        dto.email !== undefined ||
-        dto.preferences?.twoStepsAuth !== undefined
-      ) {
-        await tx
-          .update(users)
-          .set({
-            ...(dto.name !== undefined && { name: dto.name }),
-            ...(dto.email !== undefined && { email: dto.email }),
-            ...(dto.preferences?.twoStepsAuth !== undefined && {
-              twoStepsAuth: dto.preferences.twoStepsAuth,
-            }),
-          })
-          .where(eq(users.id, userId));
-      }
-
-      if (dto.adress) {
-        await tx
-          .insert(userAddresses)
-          .values({
-            userId,
-            cep: dto.adress.cep ?? null,
-            logradouro: dto.adress.logradouro ?? null,
-            complemento: dto.adress.complemento ?? null,
-            bairro: dto.adress.bairro ?? null,
-            cidade: dto.adress.cidade ?? null,
-            estado: dto.adress.estado ?? null,
-            numero: dto.adress.numero ?? null,
-          })
-          .onConflictDoUpdate({
-            target: userAddresses.userId,
-            set: {
-              ...(dto.adress.cep !== undefined && { cep: dto.adress.cep }),
-              ...(dto.adress.logradouro !== undefined && {
-                logradouro: dto.adress.logradouro,
-              }),
-              ...(dto.adress.complemento !== undefined && {
-                complemento: dto.adress.complemento,
-              }),
-              ...(dto.adress.bairro !== undefined && {
-                bairro: dto.adress.bairro,
-              }),
-              ...(dto.adress.cidade !== undefined && {
-                cidade: dto.adress.cidade,
-              }),
-              ...(dto.adress.estado !== undefined && {
-                estado: dto.adress.estado,
-              }),
-              ...(dto.adress.numero !== undefined && {
-                numero: dto.adress.numero,
-              }),
-            },
-          });
-      }
+    await this.usersRepository.updateAccountAndAddress(userId, {
+      name: dto.name,
+      email: dto.email,
+      twoStepsAuth: dto.preferences?.twoStepsAuth,
+      adress: dto.adress,
     });
 
     return { message: 'Conta atualizada com sucesso' };
   }
 
   async confirmPassword(userId: string, password: string) {
-    const [user] = await this.db
-      .select({ password: users.password })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-
+    const user = await this.usersRepository.findPasswordHashById(userId);
     if (!user) {
       throw new NotFoundException('Usuário não encontrado');
     }
@@ -284,12 +119,10 @@ export class UsersService {
 
   async changePassword(userId: string, newPassword: string) {
     const hashedPassword = await bcrypt.hash(newPassword, 12);
-
-    const [updated] = await this.db
-      .update(users)
-      .set({ password: hashedPassword })
-      .where(eq(users.id, userId))
-      .returning({ id: users.id });
+    const updated = await this.usersRepository.updatePasswordById(
+      userId,
+      hashedPassword,
+    );
 
     if (!updated) {
       throw new NotFoundException('Usuário não encontrado');
@@ -299,15 +132,10 @@ export class UsersService {
   }
 
   async deleteAccount(userId: string, dto: DeleteAccountDto) {
-    const [user] = await this.db
-      .select({
-        id: users.id,
-        email: users.email,
-        password: users.password,
-      })
-      .from(users)
-      .where(and(eq(users.id, userId), eq(users.email, dto.email)))
-      .limit(1);
+    const user = await this.usersRepository.findCredentialsByIdAndEmail(
+      userId,
+      dto.email,
+    );
 
     if (!user) {
       throw new BadRequestException('Email ou senha incorretos');
@@ -324,40 +152,32 @@ export class UsersService {
       throw new BadRequestException('Email ou senha incorretos');
     }
 
-    await this.db.delete(users).where(eq(users.id, userId));
+    await this.usersRepository.deleteById(userId);
     return { message: 'Conta excluída com sucesso' };
   }
 
-  async addToCart(userId: string, productId: string) {
-    const [product] = await this.db
-      .select({ id: products.id })
-      .from(products)
-      .where(eq(products.id, productId))
-      .limit(1);
+  async addToCart(userId: string, productId: string, quantity = 1) {
+    const outcome = await this.usersRepository.addCartItemSafely(
+      userId,
+      productId,
+      quantity,
+    );
 
-    if (!product) {
+    if (outcome.status === 'product_not_found') {
       throw new NotFoundException('Produto não encontrado');
     }
 
-    const cartId = await this.getOrCreateCartId(userId);
-
-    const [existing] = await this.db
-      .select({ id: cartItems.id })
-      .from(cartItems)
-      .where(
-        and(eq(cartItems.cartId, cartId), eq(cartItems.productId, productId)),
-      )
-      .limit(1);
-
-    if (existing) {
+    if (outcome.status === 'already_in_cart') {
       throw new ConflictException('Produto já adicionado ao carrinho');
     }
 
-    await this.db.insert(cartItems).values({
-      cartId,
-      productId,
-      quantity: 1,
-    });
+    if (outcome.status === 'insufficient_stock') {
+      throw new BadRequestException(
+        outcome.availableStock === 0
+          ? `O produto "${outcome.title}" está sem estoque disponível`
+          : `Estoque insuficiente para "${outcome.title}". Disponível: ${outcome.availableStock} unidade(s)`,
+      );
+    }
 
     const cart = await this.getCart(userId);
     return {
@@ -367,21 +187,26 @@ export class UsersService {
   }
 
   async updateCartItem(userId: string, dto: UpdateCartItemDto) {
-    const cartId = await this.getOrCreateCartId(userId);
+    const outcome = await this.usersRepository.updateCartItemQuantitySafely(
+      userId,
+      dto.productId,
+      dto.quantity,
+    );
 
-    const [updated] = await this.db
-      .update(cartItems)
-      .set({ quantity: dto.quantity })
-      .where(
-        and(
-          eq(cartItems.cartId, cartId),
-          eq(cartItems.productId, dto.productId),
-        ),
-      )
-      .returning({ id: cartItems.id });
+    if (outcome.status === 'product_not_found') {
+      throw new NotFoundException('Produto não encontrado');
+    }
 
-    if (!updated) {
+    if (outcome.status === 'item_not_in_cart') {
       throw new NotFoundException('Produto não encontrado no carrinho');
+    }
+
+    if (outcome.status === 'insufficient_stock') {
+      throw new BadRequestException(
+        outcome.availableStock === 0
+          ? `O produto "${outcome.title}" está sem estoque disponível`
+          : `Estoque insuficiente para "${outcome.title}". Disponível: ${outcome.availableStock} unidade(s)`,
+      );
     }
 
     const cart = await this.getCart(userId);
@@ -392,14 +217,11 @@ export class UsersService {
   }
 
   async removeFromCart(userId: string, productId: string) {
-    const cartId = await this.getOrCreateCartId(userId);
-
-    const [deleted] = await this.db
-      .delete(cartItems)
-      .where(
-        and(eq(cartItems.cartId, cartId), eq(cartItems.productId, productId)),
-      )
-      .returning({ id: cartItems.id });
+    const cartId = await this.usersRepository.getOrCreateCartId(userId);
+    const deleted = await this.usersRepository.removeCartItem(
+      cartId,
+      productId,
+    );
 
     if (!deleted) {
       throw new NotFoundException('Produto não encontrado no carrinho');
@@ -409,93 +231,49 @@ export class UsersService {
   }
 
   async addToFavorites(userId: string, productId: string) {
-    const [product] = await this.db
-      .select({ id: products.id })
-      .from(products)
-      .where(eq(products.id, productId))
-      .limit(1);
-
-    if (!product) {
+    const exists = await this.usersRepository.productExists(productId);
+    if (!exists) {
       throw new NotFoundException('Produto não encontrado');
     }
 
-    const [existing] = await this.db
-      .select({ id: favoriteItems.id })
-      .from(favoriteItems)
-      .where(
-        and(
-          eq(favoriteItems.userId, userId),
-          eq(favoriteItems.productId, productId),
-        ),
-      )
-      .limit(1);
-
-    if (existing) {
+    const favoriteId = await this.usersRepository.getOrCreateFavoriteId(userId);
+    const alreadyFavorite = await this.usersRepository.hasFavoriteItem(
+      favoriteId,
+      productId,
+    );
+    if (alreadyFavorite) {
       throw new ConflictException('Produto já está nos favoritos');
     }
 
-    await this.db.insert(favoriteItems).values({
-      userId,
-      productId,
-    });
-
+    await this.usersRepository.addFavoriteItem(favoriteId, productId);
     return this.getFavorites(userId);
   }
 
   async removeFromFavorites(userId: string, productId: string) {
-    await this.db
-      .delete(favoriteItems)
-      .where(
-        and(
-          eq(favoriteItems.userId, userId),
-          eq(favoriteItems.productId, productId),
-        ),
-      );
-
+    const favoriteId = await this.usersRepository.getOrCreateFavoriteId(userId);
+    await this.usersRepository.removeFavoriteItem(favoriteId, productId);
     return this.getFavorites(userId);
   }
 
   async moveFavoriteToCart(userId: string, productId: string) {
-    const [product] = await this.db
-      .select({ id: products.id })
-      .from(products)
-      .where(eq(products.id, productId))
-      .limit(1);
+    const outcome = await this.usersRepository.moveFavoriteToCart(
+      userId,
+      productId,
+    );
 
-    if (!product) {
+    if (outcome.status === 'product_not_found') {
       throw new NotFoundException('Produto não encontrado');
     }
 
-    await this.db.transaction(async (tx) => {
-      const cartId = await this.getOrCreateCartId(userId, tx);
+    if (outcome.status === 'already_in_cart') {
+      throw new ConflictException('Produto já adicionado ao carrinho');
+    }
 
-      const [alreadyInCart] = await tx
-        .select({ id: cartItems.id })
-        .from(cartItems)
-        .where(
-          and(eq(cartItems.cartId, cartId), eq(cartItems.productId, productId)),
-        )
-        .limit(1);
-
-      if (alreadyInCart) {
-        throw new ConflictException('Produto já adicionado ao carrinho');
-      }
-
-      await tx.insert(cartItems).values({
-        cartId,
-        productId,
-        quantity: 1,
-      });
-
-      await tx
-        .delete(favoriteItems)
-        .where(
-          and(
-            eq(favoriteItems.userId, userId),
-            eq(favoriteItems.productId, productId),
-          ),
-        );
-    });
+    if (outcome.status === 'insufficient_stock') {
+      throw new BadRequestException(
+        `O produto "${outcome.title}" está sem estoque disponível no momento`,
+      );
+    }
 
     const [cart, favorites] = await Promise.all([
       this.getCart(userId),

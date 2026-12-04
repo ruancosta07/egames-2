@@ -12,6 +12,9 @@ import {
   cartItems,
   carts,
   favoriteItems,
+  favorites,
+  userListItems,
+  userLists,
 } from '../users/user-items.schema.js';
 import {
   oauthAccounts,
@@ -26,7 +29,10 @@ export const relations = defineRelations(
     userAddresses,
     carts,
     cartItems,
+    favorites,
     favoriteItems,
+    userLists,
+    userListItems,
     products,
     productComments,
     orders,
@@ -46,9 +52,13 @@ export const relations = defineRelations(
         from: r.users.id,
         to: r.carts.userId,
       }),
-      favoriteItems: r.many.favoriteItems({
+      favorites: r.one.favorites({
         from: r.users.id,
-        to: r.favoriteItems.userId,
+        to: r.favorites.userId,
+      }),
+      lists: r.many.userLists({
+        from: r.users.id,
+        to: r.userLists.userId,
       }),
       orders: r.many.orders({
         from: r.users.id,
@@ -96,14 +106,48 @@ export const relations = defineRelations(
         optional: false,
       }),
     },
-    favoriteItems: {
+    favorites: {
       user: r.one.users({
-        from: r.favoriteItems.userId,
+        from: r.favorites.userId,
         to: r.users.id,
+        optional: false,
+      }),
+      items: r.many.favoriteItems({
+        from: r.favorites.id,
+        to: r.favoriteItems.favoriteId,
+      }),
+    },
+    favoriteItems: {
+      favorite: r.one.favorites({
+        from: r.favoriteItems.favoriteId,
+        to: r.favorites.id,
         optional: false,
       }),
       product: r.one.products({
         from: r.favoriteItems.productId,
+        to: r.products.id,
+        optional: false,
+      }),
+    },
+    userLists: {
+      user: r.one.users({
+        from: r.userLists.userId,
+        to: r.users.id,
+        optional: false,
+      }),
+      items: r.many.userListItems({
+        from: r.userLists.id,
+        to: r.userListItems.listId,
+      }),
+    },
+    userListItems: {
+      list: r.one.userLists({
+        from: r.userListItems.listId,
+        to: r.userLists.id,
+        optional: false,
+      }),
+      product: r.one.products({
+        from: r.userListItems.productId,
         to: r.products.id,
         optional: false,
       }),
@@ -120,6 +164,10 @@ export const relations = defineRelations(
       favoriteItems: r.many.favoriteItems({
         from: r.products.id,
         to: r.favoriteItems.productId,
+      }),
+      userListItems: r.many.userListItems({
+        from: r.products.id,
+        to: r.userListItems.productId,
       }),
       orderItems: r.many.orderItems({
         from: r.products.id,
