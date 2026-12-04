@@ -6,14 +6,21 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { RateLimit } from '../common/decorators/rate-limit.decorator.js';
+import { AdminGuard } from '../common/guards/admin.guard.js';
 import { AuthGuard } from '../common/guards/auth.guard.js';
 import type { JwtUserPayload } from '../common/types/auth.types.js';
-import { ConfirmOrderDto, CreateOrderDto } from './dto/orders.dto.js';
+import {
+  AdminListOrdersQueryDto,
+  ConfirmOrderDto,
+  CreateOrderDto,
+  UpdateOrderFulfillmentDto,
+} from './dto/orders.dto.js';
 import { OrdersService } from './orders.service.js';
 
 @ApiTags('Orders')
@@ -27,6 +34,25 @@ export class OrdersController {
   @Get()
   listUserOrders(@CurrentUser() user: JwtUserPayload) {
     return this.ordersService.listUserOrders(user.id);
+  }
+
+  @ApiOperation({ summary: 'Lista e filtra todos os pedidos (admin)' })
+  @UseGuards(AdminGuard)
+  @Get('admin')
+  listAllOrdersAdmin(@Query() query: AdminListOrdersQueryDto) {
+    return this.ordersService.listAllOrdersAdmin(query);
+  }
+
+  @ApiOperation({
+    summary: 'Atualiza status de envio e código de rastreio do pedido (admin)',
+  })
+  @UseGuards(AdminGuard)
+  @Patch('admin/:id/fulfillment')
+  updateOrderFulfillmentAdmin(
+    @Param('id', ParseUUIDPipe) orderId: string,
+    @Body() dto: UpdateOrderFulfillmentDto,
+  ) {
+    return this.ordersService.updateOrderFulfillmentAdmin(orderId, dto);
   }
 
   @ApiOperation({
@@ -43,10 +69,12 @@ export class OrdersController {
   }
 
   @ApiOperation({
+    deprecated: true,
     summary:
-      'Confirma o pagamento dentro dos 30 minutos, baixa a reserva e finaliza o pedido',
+      '[Legado/Admin] Confirma pagamento manualmente sem checkout Stripe (restrito a admin)',
   })
   @RateLimit({ limit: 20, ttlSeconds: 60, keyPrefix: 'orders:confirm' })
+  @UseGuards(AdminGuard)
   @Patch(':id/confirm')
   confirmOrder(
     @CurrentUser() user: JwtUserPayload,

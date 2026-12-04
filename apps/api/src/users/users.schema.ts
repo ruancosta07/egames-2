@@ -23,6 +23,7 @@ export const users = pgTable('users', {
   twoStepsAuth: boolean('two_steps_auth').notNull().default(false),
   loginToken: text('login_token'),
   loginTokenExpiresAt: timestamp('login_token_expires_at'),
+  stripeCustomerId: text('stripe_customer_id').unique(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at')
     .defaultNow()

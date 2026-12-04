@@ -3,6 +3,8 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   orderItems,
   orders,
+  payments,
+  stripeWebhookEvents,
 } from '../orders/orders.schema.js';
 import {
   productComments,
@@ -37,6 +39,8 @@ export const relations = defineRelations(
     productComments,
     orders,
     orderItems,
+    payments,
+    stripeWebhookEvents,
   },
   (r) => ({
     users: {
@@ -194,6 +198,22 @@ export const relations = defineRelations(
       items: r.many.orderItems({
         from: r.orders.id,
         to: r.orderItems.orderId,
+      }),
+      payments: r.many.payments({
+        from: r.orders.id,
+        to: r.payments.orderId,
+      }),
+    },
+    payments: {
+      order: r.one.orders({
+        from: r.payments.orderId,
+        to: r.orders.id,
+        optional: false,
+      }),
+      user: r.one.users({
+        from: r.payments.userId,
+        to: r.users.id,
+        optional: false,
       }),
     },
     orderItems: {

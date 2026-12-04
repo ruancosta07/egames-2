@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
   IsArray,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -93,4 +94,69 @@ export class ConfirmOrderDto {
   @Transform(({ value }) => (value !== undefined ? String(value) : undefined))
   @IsString()
   discount?: string;
+}
+
+export class AdminListOrdersQueryDto {
+  @ApiPropertyOptional({ enum: ['pending', 'finished', 'canceled'] })
+  @IsOptional()
+  @IsIn(['pending', 'finished', 'canceled'])
+  status?: 'pending' | 'finished' | 'canceled';
+
+  @ApiPropertyOptional({
+    enum: [
+      'awaiting_payment',
+      'paid',
+      'failed',
+      'refunded',
+      'partially_refunded',
+      'disputed',
+    ],
+  })
+  @IsOptional()
+  @IsIn([
+    'awaiting_payment',
+    'paid',
+    'failed',
+    'refunded',
+    'partially_refunded',
+    'disputed',
+  ])
+  paymentStatus?:
+    | 'awaiting_payment'
+    | 'paid'
+    | 'failed'
+    | 'refunded'
+    | 'partially_refunded'
+    | 'disputed';
+
+  @ApiPropertyOptional({
+    enum: ['pending', 'processing', 'shipped', 'delivered', 'canceled'],
+  })
+  @IsOptional()
+  @IsIn(['pending', 'processing', 'shipped', 'delivered', 'canceled'])
+  fulfillmentStatus?:
+    | 'pending'
+    | 'processing'
+    | 'shipped'
+    | 'delivered'
+    | 'canceled';
+}
+
+export class UpdateOrderFulfillmentDto {
+  @ApiPropertyOptional({
+    enum: ['pending', 'processing', 'shipped', 'delivered', 'canceled'],
+  })
+  @IsOptional()
+  @IsIn(['pending', 'processing', 'shipped', 'delivered', 'canceled'])
+  fulfillmentStatus?:
+    | 'pending'
+    | 'processing'
+    | 'shipped'
+    | 'delivered'
+    | 'canceled';
+
+  @ApiPropertyOptional({ example: 'BR123456789SP' })
+  @IsOptional()
+  @IsString()
+  trackingCode?: string;
 }

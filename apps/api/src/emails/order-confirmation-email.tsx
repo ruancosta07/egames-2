@@ -15,6 +15,8 @@ export interface OrderConfirmationEmailProps {
   items: OrderConfirmationItem[];
   total: string;
   shipTax?: string;
+  installmentsCount?: number;
+  installmentAmount?: string;
 }
 
 export function OrderConfirmationEmail({
@@ -25,6 +27,8 @@ export function OrderConfirmationEmail({
   items,
   total,
   shipTax,
+  installmentsCount,
+  installmentAmount,
 }: OrderConfirmationEmailProps) {
   return (
     <EmailLayout preview={`Pedido #${orderId.slice(0, 8)} confirmado na Egames`}>
@@ -75,6 +79,19 @@ export function OrderConfirmationEmail({
       <Text className="m-0 text-xs leading-5 text-[#A1A1AA]">
         Forma de pagamento:{' '}
         <strong className="text-white">{paymentMethod}</strong>
+        {installmentsCount && installmentsCount > 1 ? (
+          <>
+            {' '}
+            (
+            <strong className="text-white">
+              {installmentsCount}x
+              {installmentAmount
+                ? ` de R$ ${Number(installmentAmount).toFixed(2)}`
+                : ''}
+            </strong>
+            )
+          </>
+        ) : null}
         {orderDate ? (
           <>
             {' '}

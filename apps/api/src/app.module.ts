@@ -8,6 +8,7 @@ import { RateLimitGuard } from './common/guards/rate-limit.guard.js';
 import { relations } from './database/schema.js';
 import { ListsModule } from './lists/lists.module.js';
 import { OrdersModule } from './orders/orders.module.js';
+import { PaymentsModule } from './payments/payments.module.js';
 import { ProductsModule } from './products/products.module.js';
 import { UsersModule } from './users/users.module.js';
 
@@ -24,6 +25,7 @@ import { UsersModule } from './users/users.module.js';
     ListsModule,
     ProductsModule,
     OrdersModule,
+    PaymentsModule,
   ],
   controllers: [],
   providers: [

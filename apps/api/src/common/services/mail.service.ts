@@ -10,6 +10,11 @@ import {
   OrderConfirmationEmail,
   type OrderConfirmationEmailProps,
 } from '../../emails/order-confirmation-email.js';
+import {
+  OrderStatusEmail,
+  type OrderStatusEmailKind,
+  type OrderStatusEmailProps,
+} from '../../emails/order-status-email.js';
 import { PasswordResetEmail } from '../../emails/password-reset-email.js';
 import { WelcomeEmail } from '../../emails/welcome-email.js';
 
@@ -173,6 +178,46 @@ export class MailService {
     } catch (error) {
       this.logger.error(
         `Falha ao enviar email de confirmação do pedido ${props.orderId}`,
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+  }
+
+  async sendOrderStatusEmail(
+    email: string,
+    props: OrderStatusEmailProps,
+  ): Promise<void> {
+    if (!process.env.EMAIL_KEY) {
+      this.logger.warn(
+        `EMAIL_KEY não configurada; envio do email (${props.kind}) ignorado.`,
+      );
+      return;
+    }
+
+    const subjectByKind: Record<OrderStatusEmailKind, string> = {
+      payment_failed: `Pagamento não concluído - Pedido #${props.orderId.slice(0, 8)}`,
+      refunded: `Reembolso processado - Pedido #${props.orderId.slice(0, 8)}`,
+      shipped: `Pedido #${props.orderId.slice(0, 8)} enviado - Egames`,
+    };
+
+    try {
+      const element = createElement(OrderStatusEmail, props);
+      const [html, text] = await Promise.all([
+        render(element),
+        render(element, { plainText: true }),
+      ]);
+
+      const transporter = this.createTransporter();
+      await transporter.sendMail({
+        from: this.getFromAddress(),
+        to: email,
+        subject: subjectByKind[props.kind],
+        html,
+        text,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Falha ao enviar email (${props.kind}) do pedido ${props.orderId}`,
         error instanceof Error ? error.stack : String(error),
       );
     }

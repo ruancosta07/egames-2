@@ -1,12 +1,15 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
-import { and, asc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import {
   cartItems,
   carts,
   type Database,
+  type FulfillmentStatus,
   orderItems,
   orders,
+  type OrderStatus,
+  type PaymentStatus,
   products,
   type ShipAddress,
 } from '../database/schema.js';
@@ -346,5 +349,51 @@ export class OrdersRepository {
       await releaseSingleOrderReservationInTx(tx, existingOrder.id, reason, now);
       return { status: 'canceled' };
     });
+  }
+
+  async listAllOrders(filters?: {
+    status?: OrderStatus;
+    paymentStatus?: PaymentStatus;
+    fulfillmentStatus?: FulfillmentStatus;
+  }) {
+    const whereFilter = {
+      ...(filters?.status && { status: filters.status }),
+      ...(filters?.paymentStatus && { paymentStatus: filters.paymentStatus }),
+      ...(filters?.fulfillmentStatus && {
+        fulfillmentStatus: filters.fulfillmentStatus,
+      }),
+    };
+
+    return this.db.query.orders.findMany({
+      ...(Object.keys(whereFilter).length > 0 && { where: whereFilter }),
+      with: {
+        items: true,
+        payments: true,
+      },
+      orderBy: () => [desc(orders.createdAt)],
+    });
+  }
+
+  async updateOrderFulfillment(
+    orderId: string,
+    data: {
+      fulfillmentStatus?: FulfillmentStatus;
+      trackingCode?: string;
+    },
+  ) {
+    const [updated] = await this.db
+      .update(orders)
+      .set({
+        ...(data.fulfillmentStatus !== undefined && {
+          fulfillmentStatus: data.fulfillmentStatus,
+        }),
+        ...(data.trackingCode !== undefined && {
+          trackingCode: data.trackingCode,
+        }),
+      })
+      .where(eq(orders.id, orderId))
+      .returning();
+
+    return updated ?? null;
   }
 }

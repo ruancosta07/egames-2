@@ -1,0 +1,332 @@
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
+import { Test, TestingModule } from '@nestjs/testing';
+import { MailService } from '../common/services/mail.service.js';
+import type { JwtUserPayload } from '../common/types/auth.types.js';
+import { UsersService } from '../users/users.service.js';
+import { PaymentsRepository } from './payments.repository.js';
+import { PaymentsService } from './payments.service.js';
+import { StripeService } from './stripe.service.js';
+
+describe('PaymentsService', () => {
+  let service: PaymentsService;
+  let stripeServiceMock: Record<string, ReturnType<typeof vi.fn>>;
+  let paymentsRepositoryMock: Record<string, ReturnType<typeof vi.fn>>;
+  let usersServiceMock: Record<string, ReturnType<typeof vi.fn>>;
+  let mailServiceMock: Record<string, ReturnType<typeof vi.fn>>;
+
+  const mockUser: JwtUserPayload = {
+    id: 'user-1',
+    email: 'buyer@example.com',
+    name: 'Buyer',
+    role: 'client',
+  };
+
+  beforeEach(async () => {
+    stripeServiceMock = {
+      getCurrency: vi.fn().mockReturnValue('brl'),
+      createCustomer: vi.fn().mockResolvedValue({ id: 'cus_123' }),
+      createCheckoutSession: vi.fn(),
+      retrievePaymentIntent: vi.fn(),
+      createRefund: vi.fn(),
+      constructWebhookEvent: vi.fn(),
+    };
+
+    paymentsRepositoryMock = {
+      findUserById: vi.fn().mockResolvedValue({
+        id: 'user-1',
+        email: 'buyer@example.com',
+        name: 'Buyer',
+        stripeCustomerId: null,
+      }),
+      setUserStripeCustomerId: vi.fn().mockResolvedValue(undefined),
+      getOrderWithItemsForUser: vi.fn(),
+      createPendingPayment: vi.fn(),
+      recordWebhookEventIfNew: vi.fn().mockResolvedValue(true),
+      markOrderPaidFromStripe: vi.fn(),
+      markOrderPaymentFailedOrExpired: vi.fn(),
+      findPaymentByStripePaymentIntentId: vi.fn(),
+      findLatestPaymentByOrderId: vi.fn(),
+      markOrderRefunded: vi.fn(),
+      markOrderDisputed: vi.fn(),
+    };
+
+    usersServiceMock = {
+      getOrders: vi.fn().mockResolvedValue([]),
+    };
+
+    mailServiceMock = {
+      sendOrderConfirmationEmail: vi.fn().mockResolvedValue(undefined),
+      sendOrderStatusEmail: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        PaymentsService,
+        { provide: StripeService, useValue: stripeServiceMock },
+        { provide: PaymentsRepository, useValue: paymentsRepositoryMock },
+        { provide: UsersService, useValue: usersServiceMock },
+        { provide: MailService, useValue: mailServiceMock },
+      ],
+    }).compile();
+
+    service = module.get<PaymentsService>(PaymentsService);
+  });
+
+  it('creates a Stripe Checkout Session with customer, server shipping, installments and promo codes', async () => {
+    const reservedUntil = new Date(Date.now() + 25 * 60 * 1000);
+    paymentsRepositoryMock.getOrderWithItemsForUser.mockResolvedValue({
+      order: {
+        id: 'order-1',
+        userId: 'user-1',
+        status: 'pending',
+        reservedUntil,
+      },
+      items: [
+        {
+          productId: 'prod-1',
+          title: 'Mouse Gamer',
+          price: '150.00',
+          quantity: 1,
+          images: [],
+          slug: 'mouse-gamer',
+        },
+      ],
+    });
+    stripeServiceMock.createCheckoutSession.mockResolvedValue({
+      id: 'cs_test_123',
+      url: 'https://checkout.stripe.com/pay/cs_test_123',
+      payment_intent: 'pi_123',
+    });
+    paymentsRepositoryMock.createPendingPayment.mockResolvedValue({
+      id: 'pay-1',
+    });
+
+    const result = await service.createCheckoutSession(
+      mockUser,
+      'order-1',
+      {},
+    );
+
+    expect(stripeServiceMock.createCustomer).toHaveBeenCalledWith({
+      email: 'buyer@example.com',
+      name: 'Buyer',
+      userId: 'user-1',
+    });
+    expect(paymentsRepositoryMock.setUserStripeCustomerId).toHaveBeenCalledWith(
+      'user-1',
+      'cus_123',
+    );
+    expect(stripeServiceMock.createCheckoutSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: 'payment',
+        customer: 'cus_123',
+        payment_method_options: {
+          card: { installments: { enabled: true } },
+        },
+      }),
+      expect.stringContaining('checkout:order-1:16990:1990:12'),
+    );
+    expect(result).toMatchObject({
+      checkoutUrl: 'https://checkout.stripe.com/pay/cs_test_123',
+      sessionId: 'cs_test_123',
+      paymentId: 'pay-1',
+      shippingTax: '19.90',
+      total: '169.90',
+      installmentsEnabled: true,
+      maxInstallments: 12,
+    });
+  });
+
+  it('applies free shipping when subtotal is >= R$ 299.00', () => {
+    expect(service.calculateShippingCents(29_900)).toBe(0);
+    expect(service.calculateShippingCents(29_899)).toBe(1_990);
+  });
+
+  it('throws ConflictException when order is already finished', async () => {
+    paymentsRepositoryMock.getOrderWithItemsForUser.mockResolvedValue({
+      order: { id: 'order-1', status: 'finished', reservedUntil: null },
+      items: [],
+    });
+
+    await expect(
+      service.createCheckoutSession(mockUser, 'order-1', {}),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('throws NotFoundException when order does not exist', async () => {
+    paymentsRepositoryMock.getOrderWithItemsForUser.mockResolvedValue(null);
+
+    await expect(
+      service.createCheckoutSession(mockUser, 'order-1', {}),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('rejects webhook when rawBody or signature is missing', async () => {
+    await expect(
+      service.handleStripeWebhook(undefined, 'sig'),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.handleStripeWebhook(Buffer.from('{}'), undefined),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('ignores duplicate webhook events idempotently', async () => {
+    stripeServiceMock.constructWebhookEvent.mockReturnValue({
+      id: 'evt_dup',
+      type: 'checkout.session.completed',
+      data: { object: {} },
+    });
+    paymentsRepositoryMock.recordWebhookEventIfNew.mockResolvedValue(false);
+
+    const res = await service.handleStripeWebhook(
+      Buffer.from('{}'),
+      'sig_valid',
+    );
+
+    expect(res).toEqual({ received: true, duplicate: true });
+    expect(
+      paymentsRepositoryMock.markOrderPaidFromStripe,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('confirms order and sends email on checkout.session.completed webhook', async () => {
+    stripeServiceMock.constructWebhookEvent.mockReturnValue({
+      id: 'evt_1',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_1',
+          payment_intent: 'pi_1',
+          amount_total: 30000,
+          payment_method_types: ['card'],
+          metadata: { orderId: 'order-1' },
+        },
+      },
+    });
+    stripeServiceMock.retrievePaymentIntent.mockResolvedValue({
+      id: 'pi_1',
+      amount: 30000,
+      latest_charge: {
+        id: 'ch_1',
+        payment_method_details: {
+          type: 'card',
+          card: { installments: { plan: { count: 3 } } },
+        },
+      },
+    });
+    paymentsRepositoryMock.markOrderPaidFromStripe.mockResolvedValue({
+      confirmed: true,
+      userId: 'user-1',
+    });
+    usersServiceMock.getOrders.mockResolvedValue([
+      {
+        id: 'order-1',
+        paymentMethod: 'card',
+        orderDate: '2026-12-04',
+        total: '300.00',
+        shipTax: '0.00',
+        items: [{ title: 'Teclado', quantity: 1, price: '300.00' }],
+      },
+    ]);
+
+    const res = await service.handleStripeWebhook(
+      Buffer.from('{}'),
+      'sig_valid',
+    );
+
+    expect(res).toEqual({ received: true });
+    expect(
+      paymentsRepositoryMock.markOrderPaidFromStripe,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderId: 'order-1',
+        stripeCheckoutSessionId: 'cs_1',
+        stripePaymentIntentId: 'pi_1',
+        stripeChargeId: 'ch_1',
+        installmentsCount: 3,
+        installmentAmount: '100.00',
+        amountPaid: '300.00',
+      }),
+    );
+    expect(mailServiceMock.sendOrderConfirmationEmail).toHaveBeenCalledTimes(
+      1,
+    );
+  });
+
+  it('releases stock when checkout.session.expired webhook arrives', async () => {
+    stripeServiceMock.constructWebhookEvent.mockReturnValue({
+      id: 'evt_exp',
+      type: 'checkout.session.expired',
+      data: {
+        object: {
+          id: 'cs_exp',
+          metadata: { orderId: 'order-1', userId: 'user-1' },
+        },
+      },
+    });
+
+    await service.handleStripeWebhook(Buffer.from('{}'), 'sig_valid');
+
+    expect(
+      paymentsRepositoryMock.markOrderPaymentFailedOrExpired,
+    ).toHaveBeenCalledWith({
+      orderId: 'order-1',
+      stripeCheckoutSessionId: 'cs_exp',
+      reason: 'Sessão de checkout Stripe expirada',
+    });
+    expect(mailServiceMock.sendOrderStatusEmail).toHaveBeenCalledWith(
+      'buyer@example.com',
+      expect.objectContaining({
+        orderId: 'order-1',
+        kind: 'payment_failed',
+      }),
+    );
+  });
+
+  it('performs partial refund and updates payment status', async () => {
+    paymentsRepositoryMock.findLatestPaymentByOrderId.mockResolvedValue({
+      id: 'pay-1',
+      orderId: 'order-1',
+      status: 'paid',
+      amount: '200.00',
+      refundedAmount: '0.00',
+      stripePaymentIntentId: 'pi_1',
+    });
+    stripeServiceMock.createRefund.mockResolvedValue({
+      id: 're_1',
+      amount: 5000,
+    });
+
+    const res = await service.refundOrder('order-1', {
+      amount: '50.00',
+      reason: 'requested_by_customer',
+    });
+
+    expect(stripeServiceMock.createRefund).toHaveBeenCalledWith(
+      {
+        payment_intent: 'pi_1',
+        amount: 5000,
+        reason: 'requested_by_customer',
+      },
+      'refund:pay-1:5000',
+    );
+    expect(paymentsRepositoryMock.markOrderRefunded).toHaveBeenCalledWith({
+      orderId: 'order-1',
+      paymentId: 'pay-1',
+      stripeRefundId: 're_1',
+      refundedAmount: '50.00',
+      isPartial: true,
+      restoreStock: false,
+    });
+    expect(res).toEqual({
+      message: 'Reembolso parcial realizado com sucesso',
+      refundId: 're_1',
+      status: 'partially_refunded',
+      refundedAmount: '50.00',
+    });
+  });
+});

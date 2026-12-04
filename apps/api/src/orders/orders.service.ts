@@ -10,7 +10,12 @@ import {
 import { MailService } from '../common/services/mail.service.js';
 import type { JwtUserPayload } from '../common/types/auth.types.js';
 import { UsersService } from '../users/users.service.js';
-import { ConfirmOrderDto, CreateOrderDto } from './dto/orders.dto.js';
+import {
+  AdminListOrdersQueryDto,
+  ConfirmOrderDto,
+  CreateOrderDto,
+  UpdateOrderFulfillmentDto,
+} from './dto/orders.dto.js';
 import { OrdersRepository } from './orders.repository.js';
 
 const RESERVATION_SWEEP_INTERVAL_MS = 30_000;
@@ -217,5 +222,55 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       orders: userOrders,
       cart,
     };
+  }
+
+  async listAllOrdersAdmin(query: AdminListOrdersQueryDto) {
+    await this.ordersRepository.cancelExpiredPendingOrders().catch(() => 0);
+    return this.ordersRepository.listAllOrders(query);
+  }
+
+  async updateOrderFulfillmentAdmin(
+    orderId: string,
+    dto: UpdateOrderFulfillmentDto,
+  ) {
+    if (
+      dto.fulfillmentStatus === undefined &&
+      dto.trackingCode === undefined
+    ) {
+      throw new BadRequestException(
+        'Informe ao menos fulfillmentStatus ou trackingCode',
+      );
+    }
+
+    const updated = await this.ordersRepository.updateOrderFulfillment(
+      orderId,
+      dto,
+    );
+    if (!updated) {
+      throw new NotFoundException('Pedido não encontrado');
+    }
+
+    if (
+      updated.fulfillmentStatus === 'shipped' ||
+      dto.trackingCode !== undefined
+    ) {
+      try {
+        const account = await this.usersService.getAccount(updated.userId);
+        if (account?.email) {
+          await this.mailService.sendOrderStatusEmail(account.email, {
+            customerName: account.name,
+            orderId: updated.id,
+            kind: 'shipped',
+            trackingCode: updated.trackingCode ?? undefined,
+          });
+        }
+      } catch (error) {
+        this.logger.warn(
+          `Falha ao enviar e-mail de rastreio para pedido ${updated.id}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+
+    return updated;
   }
 }
