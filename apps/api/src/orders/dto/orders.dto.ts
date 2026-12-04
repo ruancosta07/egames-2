@@ -17,7 +17,7 @@ export class CreateOrderItemDto {
   @IsUUID()
   productId: string;
 
-  @ApiProperty({ example: 1 })
+  @ApiProperty({ example: 1, minimum: 1 })
   @Transform(({ value }) => Number(value))
   @IsInt()
   @Min(1)
@@ -32,13 +32,21 @@ export class CreateOrderDto {
   @Type(() => CreateOrderItemDto)
   items?: CreateOrderItemDto[];
 
-  @ApiPropertyOptional({ example: '138.99' })
+  @ApiPropertyOptional({
+    example: '138.99',
+    description:
+      'Ignorado no cálculo: o total é sempre calculado pelo servidor com base nos preços do catálogo',
+  })
   @IsOptional()
   @Transform(({ value }) => (value !== undefined ? String(value) : undefined))
   @IsString()
   total?: string;
 
-  @ApiPropertyOptional({ example: '20.00' })
+  @ApiPropertyOptional({
+    example: '20.00',
+    description:
+      'Ignorado no cálculo: o desconto/valor cheio é calculado pelo servidor',
+  })
   @IsOptional()
   @Transform(({ value }) => (value !== undefined ? String(value) : undefined))
   @IsString()
@@ -68,13 +76,19 @@ export class ConfirmOrderDto {
   @IsString()
   shipTax?: string;
 
-  @ApiPropertyOptional({ example: '138.99' })
+  @ApiPropertyOptional({
+    example: '138.99',
+    description: 'Recalculado no servidor a partir dos itens reservados + frete',
+  })
   @IsOptional()
   @Transform(({ value }) => (value !== undefined ? String(value) : undefined))
   @IsString()
   total?: string;
 
-  @ApiPropertyOptional({ example: '20.00' })
+  @ApiPropertyOptional({
+    example: '20.00',
+    description: 'Recalculado no servidor',
+  })
   @IsOptional()
   @Transform(({ value }) => (value !== undefined ? String(value) : undefined))
   @IsString()

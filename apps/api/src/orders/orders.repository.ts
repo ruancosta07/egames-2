@@ -1,0 +1,350 @@
+import { Injectable } from '@nestjs/common';
+import { InjectDrizzle } from '@nestjs/drizzle';
+import { and, asc, eq, gte, inArray, sql } from 'drizzle-orm';
+import {
+  cartItems,
+  carts,
+  type Database,
+  orderItems,
+  orders,
+  products,
+  type ShipAddress,
+} from '../database/schema.js';
+import {
+  ORDER_EXPIRATION_CANCEL_REASON,
+  aggregateQuantitiesByProduct,
+  getOrderExpirationDate,
+  lockAndCommitReservedStockInTx,
+  releaseExpiredOrderReservationsInTx,
+  releaseSingleOrderReservationInTx,
+} from '../database/stock-reservation.helper.js';
+
+export interface RequestedOrderItemInput {
+  productId: string;
+  quantity: number;
+}
+
+export interface ConfirmOrderData {
+  paymentMethod: string;
+  shipAddress?: ShipAddress;
+  orderDate?: string;
+  shipTax?: string;
+}
+
+export type CreateOrderResult =
+  | {
+      status: 'created';
+      order: {
+        id: string;
+        reservedUntil: Date | null;
+      };
+    }
+  | { status: 'empty_cart' }
+  | { status: 'product_not_found'; productId: string }
+  | {
+      status: 'insufficient_stock';
+      productId: string;
+      title: string;
+      availableStock: number;
+      requestedQuantity: number;
+    };
+
+export type ConfirmOrderResult =
+  | { status: 'confirmed' }
+  | { status: 'not_found' }
+  | { status: 'already_finished' }
+  | { status: 'already_canceled' }
+  | { status: 'expired' };
+
+export type CancelOrderResult =
+  | { status: 'canceled' }
+  | { status: 'not_found' }
+  | { status: 'already_finished' }
+  | { status: 'already_canceled' };
+
+@Injectable()
+export class OrdersRepository {
+  constructor(@InjectDrizzle() private readonly db: Database) {}
+
+  async cancelExpiredPendingOrders(now = new Date()): Promise<number> {
+    return this.db.transaction(async (tx) => {
+      const canceledIds = await releaseExpiredOrderReservationsInTx(tx, now);
+      return canceledIds.length;
+    });
+  }
+
+  async createOrderWithStockReservation(input: {
+    userId: string;
+    requestedItems?: RequestedOrderItemInput[];
+    now?: Date;
+  }): Promise<CreateOrderResult> {
+    const now = input.now ?? new Date();
+
+    return this.db.transaction(async (tx) => {
+      await releaseExpiredOrderReservationsInTx(tx, now);
+
+      let itemsToReserve: RequestedOrderItemInput[];
+      if (input.requestedItems && input.requestedItems.length > 0) {
+        itemsToReserve = aggregateQuantitiesByProduct(input.requestedItems);
+      } else {
+        const [userCart] = await tx
+          .select({ id: carts.id })
+          .from(carts)
+          .where(eq(carts.userId, input.userId))
+          .limit(1);
+
+        if (!userCart) {
+          return { status: 'empty_cart' };
+        }
+
+        const rows = await tx
+          .select({
+            productId: cartItems.productId,
+            quantity: cartItems.quantity,
+          })
+          .from(cartItems)
+          .where(eq(cartItems.cartId, userCart.id));
+
+        if (rows.length === 0) {
+          return { status: 'empty_cart' };
+        }
+
+        itemsToReserve = aggregateQuantitiesByProduct(rows);
+      }
+
+      const productIds = itemsToReserve.map((item) => item.productId);
+      const lockedProducts = await tx
+        .select()
+        .from(products)
+        .where(inArray(products.id, productIds))
+        .orderBy(asc(products.id))
+        .for('update');
+
+      const productMap = new Map(lockedProducts.map((p) => [p.id, p]));
+
+      for (const requested of itemsToReserve) {
+        const product = productMap.get(requested.productId);
+        if (!product) {
+          return {
+            status: 'product_not_found',
+            productId: requested.productId,
+          };
+        }
+        if (product.stockQuantity < requested.quantity) {
+          return {
+            status: 'insufficient_stock',
+            productId: product.id,
+            title: product.title,
+            availableStock: product.stockQuantity,
+            requestedQuantity: requested.quantity,
+          };
+        }
+      }
+
+      for (const requested of itemsToReserve) {
+        const product = productMap.get(requested.productId)!;
+        const [reserved] = await tx
+          .update(products)
+          .set({
+            stockQuantity: sql`${products.stockQuantity} - ${requested.quantity}`,
+            reservedQuantity: sql`${products.reservedQuantity} + ${requested.quantity}`,
+          })
+          .where(
+            and(
+              eq(products.id, requested.productId),
+              gte(products.stockQuantity, requested.quantity),
+            ),
+          )
+          .returning({ id: products.id });
+
+        if (!reserved) {
+          return {
+            status: 'insufficient_stock',
+            productId: product.id,
+            title: product.title,
+            availableStock: product.stockQuantity,
+            requestedQuantity: requested.quantity,
+          };
+        }
+      }
+
+      let totalSum = 0;
+      let discountSum = 0;
+      const orderItemsPayload = itemsToReserve.map((requested) => {
+        const product = productMap.get(requested.productId)!;
+        totalSum += Number(product.price) * requested.quantity;
+        discountSum +=
+          Number(product.oldPrice ?? product.price) * requested.quantity;
+
+        return {
+          productId: product.id,
+          title: product.title,
+          price: product.price,
+          oldPrice: product.oldPrice,
+          images: product.images,
+          slug: product.slug,
+          quantity: requested.quantity,
+        };
+      });
+
+      const reservedUntil = getOrderExpirationDate(now);
+      const [order] = await tx
+        .insert(orders)
+        .values({
+          userId: input.userId,
+          status: 'pending',
+          total: totalSum.toFixed(2),
+          discount: discountSum.toFixed(2),
+          reservedUntil,
+        })
+        .returning({
+          id: orders.id,
+          reservedUntil: orders.reservedUntil,
+        });
+
+      await tx.insert(orderItems).values(
+        orderItemsPayload.map((item) => ({
+          orderId: order.id,
+          ...item,
+        })),
+      );
+
+      return {
+        status: 'created',
+        order,
+      };
+    });
+  }
+
+  async confirmOrderWithStockCommit(
+    orderId: string,
+    userId: string,
+    data: ConfirmOrderData,
+    now = new Date(),
+  ): Promise<ConfirmOrderResult> {
+    return this.db.transaction(async (tx) => {
+      const [existingOrder] = await tx
+        .select({
+          id: orders.id,
+          status: orders.status,
+          reservedUntil: orders.reservedUntil,
+        })
+        .from(orders)
+        .where(and(eq(orders.id, orderId), eq(orders.userId, userId)))
+        .limit(1)
+        .for('update');
+
+      if (!existingOrder) {
+        return { status: 'not_found' };
+      }
+
+      if (existingOrder.status === 'finished') {
+        return { status: 'already_finished' };
+      }
+
+      if (existingOrder.status === 'canceled') {
+        return { status: 'already_canceled' };
+      }
+
+      if (
+        existingOrder.reservedUntil &&
+        existingOrder.reservedUntil.getTime() <= now.getTime()
+      ) {
+        await releaseSingleOrderReservationInTx(
+          tx,
+          existingOrder.id,
+          ORDER_EXPIRATION_CANCEL_REASON,
+          now,
+        );
+        return { status: 'expired' };
+      }
+
+      const items = await tx
+        .select({
+          productId: orderItems.productId,
+          price: orderItems.price,
+          oldPrice: orderItems.oldPrice,
+          quantity: orderItems.quantity,
+        })
+        .from(orderItems)
+        .where(eq(orderItems.orderId, orderId));
+
+      await lockAndCommitReservedStockInTx(tx, items);
+
+      const itemsSubtotal = items.reduce(
+        (sum, item) => sum + Number(item.price) * item.quantity,
+        0,
+      );
+      const itemsDiscount = items.reduce(
+        (sum, item) => sum + Number(item.oldPrice ?? item.price) * item.quantity,
+        0,
+      );
+      const shipTaxValue = data.shipTax ? Number(data.shipTax) : 0;
+      const authoritativeTotal = (itemsSubtotal + shipTaxValue).toFixed(2);
+
+      await tx
+        .update(orders)
+        .set({
+          status: 'finished',
+          reservedUntil: null,
+          paymentMethod: data.paymentMethod,
+          total: authoritativeTotal,
+          discount: itemsDiscount.toFixed(2),
+          ...(data.shipAddress !== undefined && {
+            shipAddress: data.shipAddress,
+          }),
+          ...(data.orderDate !== undefined && { orderDate: data.orderDate }),
+          ...(data.shipTax !== undefined && {
+            shipTax: shipTaxValue.toFixed(2),
+          }),
+        })
+        .where(and(eq(orders.id, orderId), eq(orders.userId, userId)));
+
+      const [userCart] = await tx
+        .select({ id: carts.id })
+        .from(carts)
+        .where(eq(carts.userId, userId))
+        .limit(1);
+
+      if (userCart) {
+        await tx.delete(cartItems).where(eq(cartItems.cartId, userCart.id));
+      }
+
+      return { status: 'confirmed' };
+    });
+  }
+
+  async cancelOrderAndReleaseStock(
+    orderId: string,
+    userId: string,
+    reason = 'Cancelado pelo usuário',
+    now = new Date(),
+  ): Promise<CancelOrderResult> {
+    return this.db.transaction(async (tx) => {
+      const [existingOrder] = await tx
+        .select({
+          id: orders.id,
+          status: orders.status,
+        })
+        .from(orders)
+        .where(and(eq(orders.id, orderId), eq(orders.userId, userId)))
+        .limit(1)
+        .for('update');
+
+      if (!existingOrder) {
+        return { status: 'not_found' };
+      }
+
+      if (existingOrder.status === 'finished') {
+        return { status: 'already_finished' };
+      }
+
+      if (existingOrder.status === 'canceled') {
+        return { status: 'already_canceled' };
+      }
+
+      await releaseSingleOrderReservationInTx(tx, existingOrder.id, reason, now);
+      return { status: 'canceled' };
+    });
+  }
+}

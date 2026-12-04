@@ -1,130 +1,117 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
+  type OnModuleDestroy,
+  type OnModuleInit,
 } from '@nestjs/common';
-import { InjectDrizzle } from '@nestjs/drizzle';
-import { and, eq, inArray } from 'drizzle-orm';
 import { MailService } from '../common/services/mail.service.js';
 import type { JwtUserPayload } from '../common/types/auth.types.js';
-import {
-  cartItems,
-  carts,
-  type Database,
-  orderItems,
-  orders,
-  products,
-} from '../database/schema.js';
 import { UsersService } from '../users/users.service.js';
 import { ConfirmOrderDto, CreateOrderDto } from './dto/orders.dto.js';
+import { OrdersRepository } from './orders.repository.js';
+
+const RESERVATION_SWEEP_INTERVAL_MS = 30_000;
 
 @Injectable()
-export class OrdersService {
+export class OrdersService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(OrdersService.name);
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private isSweeping = false;
+
   constructor(
-    @InjectDrizzle() private readonly db: Database,
+    private readonly ordersRepository: OrdersRepository,
     private readonly usersService: UsersService,
     private readonly mailService: MailService,
   ) {}
 
+  onModuleInit(): void {
+    const isTestEnv =
+      process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
+    if (isTestEnv) {
+      return;
+    }
+
+    this.sweepTimer = setInterval(() => {
+      void this.sweepExpiredReservations();
+    }, RESERVATION_SWEEP_INTERVAL_MS);
+    this.sweepTimer.unref();
+  }
+
+  onModuleDestroy(): void {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+  }
+
+  async sweepExpiredReservations(): Promise<number> {
+    if (this.isSweeping) {
+      return 0;
+    }
+
+    this.isSweeping = true;
+    try {
+      const canceledCount =
+        await this.ordersRepository.cancelExpiredPendingOrders();
+      if (canceledCount > 0) {
+        this.logger.log(
+          `${canceledCount} pedido(s) pendente(s) expirado(s) após 30 minutos cancelado(s) e devolvido(s) ao estoque.`,
+        );
+      }
+      return canceledCount;
+    } catch (error) {
+      this.logger.error(
+        'Falha ao cancelar pedidos expirados',
+        error instanceof Error ? error.stack : String(error),
+      );
+      return 0;
+    } finally {
+      this.isSweeping = false;
+    }
+  }
+
   async listUserOrders(userId: string) {
+    await this.ordersRepository.cancelExpiredPendingOrders().catch(() => 0);
     return this.usersService.getOrders(userId);
   }
 
   async createOrder(userId: string, dto: CreateOrderDto) {
-    const cart = await this.usersService.getCart(userId);
-
-    let itemsToInsert: Array<{
-      productId: string;
-      title: string;
-      price: string;
-      oldPrice: string | null;
-      images: string[];
-      slug: string;
-      quantity: number;
-    }> = [];
-
-    if (dto.items && dto.items.length > 0) {
-      const productIds = dto.items.map((item) => item.productId);
-      const foundProducts = await this.db
-        .select()
-        .from(products)
-        .where(inArray(products.id, productIds));
-
-      const productMap = new Map(foundProducts.map((p) => [p.id, p]));
-
-      itemsToInsert = dto.items.map((item) => {
-        const product = productMap.get(item.productId);
-        if (!product) {
-          throw new NotFoundException(
-            `Produto ${item.productId} não encontrado`,
-          );
-        }
-        return {
-          productId: product.id,
-          title: product.title,
-          price: product.price,
-          oldPrice: product.oldPrice,
-          images: product.images,
-          slug: product.slug,
-          quantity: item.quantity,
-        };
+    const outcome =
+      await this.ordersRepository.createOrderWithStockReservation({
+        userId,
+        requestedItems:
+          dto.items && dto.items.length > 0 ? dto.items : undefined,
       });
-    } else {
-      if (cart.length === 0) {
-        throw new BadRequestException('Carrinho vazio');
-      }
-      itemsToInsert = cart.map((item) => ({
-        productId: item.id,
-        title: item.title,
-        price: item.price,
-        oldPrice: item.oldPrice,
-        images: item.images,
-        slug: item.slug,
-        quantity: item.quantity,
-      }));
+
+    if (outcome.status === 'empty_cart') {
+      throw new BadRequestException('Carrinho vazio');
     }
 
-    const computedTotal =
-      dto.total ??
-      itemsToInsert
-        .reduce((sum, item) => sum + Number(item.price) * item.quantity, 0)
-        .toFixed(2);
+    if (outcome.status === 'product_not_found') {
+      throw new NotFoundException(`Produto ${outcome.productId} não encontrado`);
+    }
 
-    const computedDiscount =
-      dto.discount ??
-      itemsToInsert
-        .reduce(
-          (sum, item) =>
-            sum + Number(item.oldPrice ?? item.price) * item.quantity,
-          0,
-        )
-        .toFixed(2);
-
-    const createdOrder = await this.db.transaction(async (tx) => {
-      const [order] = await tx
-        .insert(orders)
-        .values({
-          userId,
-          status: 'pending',
-          total: computedTotal,
-          discount: computedDiscount,
-        })
-        .returning();
-
-      await tx.insert(orderItems).values(
-        itemsToInsert.map((item) => ({
-          orderId: order.id,
-          ...item,
-        })),
+    if (outcome.status === 'insufficient_stock') {
+      throw new BadRequestException(
+        outcome.availableStock === 0
+          ? `O produto "${outcome.title}" está sem estoque disponível`
+          : `Estoque insuficiente para "${outcome.title}". Disponível: ${outcome.availableStock}, solicitado: ${outcome.requestedQuantity}`,
       );
+    }
 
-      return order;
-    });
+    const [userOrders, cart] = await Promise.all([
+      this.usersService.getOrders(userId),
+      this.usersService.getCart(userId),
+    ]);
 
-    const userOrders = await this.usersService.getOrders(userId);
     return {
-      message: 'Pedido finalizado com sucesso',
-      orderId: createdOrder.id,
+      message:
+        'Pedido criado com sucesso. Os itens ficarão reservados por 30 minutos aguardando pagamento.',
+      orderId: outcome.order.id,
+      reservedUntil: outcome.order.reservedUntil,
       orders: userOrders,
       cart,
     };
@@ -135,42 +122,41 @@ export class OrdersService {
     orderId: string,
     dto: ConfirmOrderDto,
   ) {
-    const [existingOrder] = await this.db
-      .select()
-      .from(orders)
-      .where(and(eq(orders.id, orderId), eq(orders.userId, user.id)))
-      .limit(1);
+    if (dto.shipTax !== undefined) {
+      const parsedShipTax = Number(dto.shipTax);
+      if (!Number.isFinite(parsedShipTax) || parsedShipTax < 0) {
+        throw new BadRequestException('Valor do frete inválido');
+      }
+    }
 
-    if (!existingOrder) {
+    const outcome = await this.ordersRepository.confirmOrderWithStockCommit(
+      orderId,
+      user.id,
+      {
+        paymentMethod: dto.paymentMethod,
+        shipAddress: dto.shipAddress,
+        orderDate: dto.orderDate,
+        shipTax: dto.shipTax,
+      },
+    );
+
+    if (outcome.status === 'not_found') {
       throw new NotFoundException('Pedido não encontrado');
     }
 
-    await this.db.transaction(async (tx) => {
-      await tx
-        .update(orders)
-        .set({
-          status: 'finished',
-          paymentMethod: dto.paymentMethod,
-          ...(dto.shipAddress !== undefined && {
-            shipAddress: dto.shipAddress,
-          }),
-          ...(dto.orderDate !== undefined && { orderDate: dto.orderDate }),
-          ...(dto.shipTax !== undefined && { shipTax: dto.shipTax }),
-          ...(dto.total !== undefined && { total: dto.total }),
-          ...(dto.discount !== undefined && { discount: dto.discount }),
-        })
-        .where(and(eq(orders.id, orderId), eq(orders.userId, user.id)));
+    if (outcome.status === 'already_finished') {
+      throw new ConflictException('Este pedido já foi finalizado');
+    }
 
-      const [userCart] = await tx
-        .select({ id: carts.id })
-        .from(carts)
-        .where(eq(carts.userId, user.id))
-        .limit(1);
+    if (outcome.status === 'already_canceled') {
+      throw new BadRequestException('Este pedido já foi cancelado');
+    }
 
-      if (userCart) {
-        await tx.delete(cartItems).where(eq(cartItems.cartId, userCart.id));
-      }
-    });
+    if (outcome.status === 'expired') {
+      throw new ConflictException(
+        'O tempo limite de 30 minutos para finalizar o pagamento expirou. O pedido foi cancelado e os itens retornaram ao estoque.',
+      );
+    }
 
     const [userOrders, cart] = await Promise.all([
       this.usersService.getOrders(user.id),
@@ -196,6 +182,38 @@ export class OrdersService {
 
     return {
       message: 'Pedido atualizado com sucesso',
+      orders: userOrders,
+      cart,
+    };
+  }
+
+  async cancelOrder(userId: string, orderId: string) {
+    const outcome = await this.ordersRepository.cancelOrderAndReleaseStock(
+      orderId,
+      userId,
+    );
+
+    if (outcome.status === 'not_found') {
+      throw new NotFoundException('Pedido não encontrado');
+    }
+
+    if (outcome.status === 'already_finished') {
+      throw new ConflictException(
+        'Pedidos já finalizados não podem ser cancelados por esta rota',
+      );
+    }
+
+    if (outcome.status === 'already_canceled') {
+      throw new BadRequestException('Este pedido já está cancelado');
+    }
+
+    const [userOrders, cart] = await Promise.all([
+      this.usersService.getOrders(userId),
+      this.usersService.getCart(userId),
+    ]);
+
+    return {
+      message: 'Pedido cancelado e itens devolvidos ao estoque com sucesso',
       orders: userOrders,
       cart,
     };

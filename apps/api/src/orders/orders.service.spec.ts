@@ -1,12 +1,17 @@
-import { getDrizzleToken } from '@nestjs/drizzle';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MailService } from '../common/services/mail.service.js';
 import { UsersService } from '../users/users.service.js';
+import { OrdersRepository } from './orders.repository.js';
 import { OrdersService } from './orders.service.js';
 
 describe('OrdersService', () => {
   let service: OrdersService;
-  let dbMock: Record<string, any>;
+  let ordersRepositoryMock: Record<string, ReturnType<typeof vi.fn>>;
   let usersServiceMock: {
     getCart: ReturnType<typeof vi.fn>;
     getOrders: ReturnType<typeof vi.fn>;
@@ -16,7 +21,12 @@ describe('OrdersService', () => {
   };
 
   beforeEach(async () => {
-    dbMock = {};
+    ordersRepositoryMock = {
+      cancelExpiredPendingOrders: vi.fn().mockResolvedValue(0),
+      createOrderWithStockReservation: vi.fn(),
+      confirmOrderWithStockCommit: vi.fn(),
+      cancelOrderAndReleaseStock: vi.fn(),
+    };
     usersServiceMock = {
       getCart: vi.fn().mockResolvedValue([]),
       getOrders: vi.fn().mockResolvedValue([]),
@@ -28,7 +38,7 @@ describe('OrdersService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OrdersService,
-        { provide: getDrizzleToken(), useValue: dbMock },
+        { provide: OrdersRepository, useValue: ordersRepositoryMock },
         { provide: UsersService, useValue: usersServiceMock },
         { provide: MailService, useValue: mailServiceMock },
       ],
@@ -41,121 +51,62 @@ describe('OrdersService', () => {
     expect(service).toBeDefined();
   });
 
-  it('creates an order and links order_items to the user order', async () => {
-    usersServiceMock.getCart.mockResolvedValue([
-      {
-        id: 'prod-1',
-        title: 'Teclado Mecânico',
-        price: '350.00',
-        oldPrice: '400.00',
-        images: ['https://example.com/kb.png'],
-        slug: 'teclado-mecanico',
-        quantity: 2,
-      },
-    ]);
+  it('creates an order with 30-minute stock reservation from cart', async () => {
+    const reservedUntil = new Date(Date.now() + 30 * 60 * 1000);
     const ordersWithItems = [
       {
         id: 'order-1',
         userId: 'user-1',
         status: 'pending',
+        reservedUntil,
         total: '700.00',
         discount: '800.00',
         items: [{ id: 'oi-1', orderId: 'order-1', title: 'Teclado Mecânico' }],
       },
     ];
+    ordersRepositoryMock.createOrderWithStockReservation.mockResolvedValue({
+      status: 'created',
+      order: { id: 'order-1', reservedUntil },
+    });
     usersServiceMock.getOrders.mockResolvedValue(ordersWithItems);
-
-    const insertedOrderPayloads: unknown[] = [];
-    const insertedItemsPayloads: unknown[] = [];
-    let insertCall = 0;
-    const txMock = {
-      insert: vi.fn(() => ({
-        values: vi.fn((payload: unknown) => {
-          insertCall += 1;
-          if (insertCall === 1) {
-            insertedOrderPayloads.push(payload);
-            return {
-              returning: vi.fn().mockResolvedValue([{ id: 'order-1' }]),
-            };
-          }
-          insertedItemsPayloads.push(payload);
-          return Promise.resolve(undefined);
-        }),
-      })),
-    };
-    dbMock.transaction = vi.fn(async (cb: (tx: typeof txMock) => unknown) =>
-      cb(txMock),
-    );
+    usersServiceMock.getCart.mockResolvedValue([]);
 
     const result = await service.createOrder('user-1', {});
 
-    expect(insertedOrderPayloads[0]).toEqual({
+    expect(
+      ordersRepositoryMock.createOrderWithStockReservation,
+    ).toHaveBeenCalledWith({
       userId: 'user-1',
-      status: 'pending',
-      total: '700.00',
-      discount: '800.00',
+      requestedItems: undefined,
     });
-    expect(insertedItemsPayloads[0]).toEqual([
-      {
-        orderId: 'order-1',
-        productId: 'prod-1',
-        title: 'Teclado Mecânico',
-        price: '350.00',
-        oldPrice: '400.00',
-        images: ['https://example.com/kb.png'],
-        slug: 'teclado-mecanico',
-        quantity: 2,
-      },
-    ]);
     expect(result).toEqual({
-      message: 'Pedido finalizado com sucesso',
+      message:
+        'Pedido criado com sucesso. Os itens ficarão reservados por 30 minutos aguardando pagamento.',
       orderId: 'order-1',
+      reservedUntil,
       orders: ordersWithItems,
-      cart: [
-        {
-          id: 'prod-1',
-          title: 'Teclado Mecânico',
-          price: '350.00',
-          oldPrice: '400.00',
-          images: ['https://example.com/kb.png'],
-          slug: 'teclado-mecanico',
-          quantity: 2,
-        },
-      ],
+      cart: [],
     });
   });
 
-  it('confirms order, clears cart_items by user cart id, and sends confirmation email', async () => {
-    dbMock.select = vi.fn(() => ({
-      from: vi.fn(() => ({
-        where: vi.fn(() => ({
-          limit: vi.fn().mockResolvedValue([{ id: 'order-1', userId: 'user-1' }]),
-        })),
-      })),
-    }));
+  it('throws BadRequestException when stock is insufficient on createOrder', async () => {
+    ordersRepositoryMock.createOrderWithStockReservation.mockResolvedValue({
+      status: 'insufficient_stock',
+      productId: 'prod-1',
+      title: 'Teclado Mecânico',
+      availableStock: 1,
+      requestedQuantity: 3,
+    });
 
-    const updateWhereMock = vi.fn().mockResolvedValue(undefined);
-    const deleteWhereMock = vi.fn().mockResolvedValue(undefined);
-    const txMock = {
-      update: vi.fn(() => ({
-        set: vi.fn(() => ({
-          where: updateWhereMock,
-        })),
-      })),
-      select: vi.fn(() => ({
-        from: vi.fn(() => ({
-          where: vi.fn(() => ({
-            limit: vi.fn().mockResolvedValue([{ id: 'cart-1' }]),
-          })),
-        })),
-      })),
-      delete: vi.fn(() => ({
-        where: deleteWhereMock,
-      })),
-    };
-    dbMock.transaction = vi.fn(async (cb: (tx: typeof txMock) => unknown) =>
-      cb(txMock),
+    await expect(service.createOrder('user-1', {})).rejects.toThrow(
+      BadRequestException,
     );
+  });
+
+  it('confirms order inside 30-minute window, commits reserved stock, and sends email', async () => {
+    ordersRepositoryMock.confirmOrderWithStockCommit.mockResolvedValue({
+      status: 'confirmed',
+    });
 
     const confirmedOrders = [
       {
@@ -183,8 +134,14 @@ describe('OrdersService', () => {
       { paymentMethod: 'pix', orderDate: '2026-12-02' },
     );
 
-    expect(updateWhereMock).toHaveBeenCalledTimes(1);
-    expect(deleteWhereMock).toHaveBeenCalledTimes(1);
+    expect(
+      ordersRepositoryMock.confirmOrderWithStockCommit,
+    ).toHaveBeenCalledWith('order-1', 'user-1', {
+      paymentMethod: 'pix',
+      shipAddress: undefined,
+      orderDate: '2026-12-02',
+      shipTax: undefined,
+    });
     expect(mailServiceMock.sendOrderConfirmationEmail).toHaveBeenCalledWith(
       'ruan@example.com',
       {
@@ -202,5 +159,55 @@ describe('OrdersService', () => {
       orders: confirmedOrders,
       cart: [],
     });
+  });
+
+  it('throws ConflictException when confirmOrder hits an expired 30-minute reservation', async () => {
+    ordersRepositoryMock.confirmOrderWithStockCommit.mockResolvedValue({
+      status: 'expired',
+    });
+
+    await expect(
+      service.confirmOrder(
+        {
+          id: 'user-1',
+          email: 'ruan@example.com',
+          name: 'Ruan',
+          role: 'client',
+        },
+        'order-1',
+        { paymentMethod: 'pix' },
+      ),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('allows canceling a pending order and returning reserved stock', async () => {
+    ordersRepositoryMock.cancelOrderAndReleaseStock.mockResolvedValue({
+      status: 'canceled',
+    });
+    usersServiceMock.getOrders.mockResolvedValue([
+      { id: 'order-1', status: 'canceled' },
+    ]);
+
+    const result = await service.cancelOrder('user-1', 'order-1');
+    expect(result.message).toBe(
+      'Pedido cancelado e itens devolvidos ao estoque com sucesso',
+    );
+
+    ordersRepositoryMock.cancelOrderAndReleaseStock.mockResolvedValue({
+      status: 'not_found',
+    });
+    await expect(service.cancelOrder('user-1', 'missing')).rejects.toThrow(
+      NotFoundException,
+    );
+  });
+
+  it('sweeps expired reservations on demand via sweepExpiredReservations', async () => {
+    ordersRepositoryMock.cancelExpiredPendingOrders.mockResolvedValue(2);
+
+    const count = await service.sweepExpiredReservations();
+    expect(count).toBe(2);
+    expect(ordersRepositoryMock.cancelExpiredPendingOrders).toHaveBeenCalledTimes(
+      1,
+    );
   });
 });
