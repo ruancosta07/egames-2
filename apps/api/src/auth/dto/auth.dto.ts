@@ -1,5 +1,11 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsString, Length, MinLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  IsEmail,
+  IsOptional,
+  IsString,
+  Length,
+  MinLength,
+} from 'class-validator';
 
 export class RegisterDto {
   @ApiProperty({ example: 'Ruan Costa' })
@@ -11,10 +17,15 @@ export class RegisterDto {
   @IsEmail()
   email: string;
 
-  @ApiProperty({ example: 'senhaSegura123' })
+  @ApiPropertyOptional({
+    example: 'senhaSegura123',
+    description:
+      'Opcional: omita para criar conta 100% passwordless (acesso via Magic Link/código)',
+  })
+  @IsOptional()
   @IsString()
   @MinLength(8)
-  password: string;
+  password?: string;
 }
 
 export class LoginDto {
@@ -41,6 +52,44 @@ export class VerifyCodeDto {
   @ApiProperty({ example: '123456' })
   @IsString()
   @Length(6, 6)
+  code: string;
+}
+
+export class VerifyMagicLinkDto {
+  @ApiPropertyOptional({
+    example: 'opaque-magic-token-here',
+    description: 'Token recebido no Magic Link por email',
+  })
+  @IsOptional()
+  @IsString()
+  @MinLength(16)
+  token?: string;
+
+  @ApiPropertyOptional({
+    example: 'ruan@example.com',
+    description: 'Email do usuário (obrigatório quando validar pelo código)',
+  })
+  @IsOptional()
+  @IsEmail()
+  email?: string;
+
+  @ApiPropertyOptional({
+    example: '123456',
+    description: 'Código de 6 dígitos enviado junto do Magic Link',
+  })
+  @IsOptional()
+  @IsString()
+  @Length(6, 6)
+  code?: string;
+}
+
+export class OAuthExchangeDto {
+  @ApiProperty({
+    example: 'one-time-exchange-code',
+    description: 'Código único temporário retornado no redirect do OAuth',
+  })
+  @IsString()
+  @MinLength(16)
   code: string;
 }
 

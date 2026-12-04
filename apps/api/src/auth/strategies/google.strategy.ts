@@ -27,11 +27,16 @@ export class GoogleStrategy extends PassportStrategy(Strategy, 'google') {
     done: VerifyCallback,
   ): Promise<void> {
     try {
-      const email = profile.emails?.[0]?.value;
-      if (!email) {
+      const primaryEmail = profile.emails?.[0];
+      const email = primaryEmail?.value;
+      const isEmailVerified =
+        primaryEmail?.verified !== false &&
+        profile._json?.email_verified !== false;
+
+      if (!email || !isEmailVerified) {
         done(
           new UnauthorizedException(
-            'A conta Google não retornou um email válido',
+            'A conta Google não retornou um email verificado',
           ),
           false,
         );

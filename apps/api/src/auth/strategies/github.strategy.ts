@@ -29,8 +29,11 @@ export class GithubStrategy extends PassportStrategy(Strategy, 'github') {
     done: GithubVerifyCallback,
   ): Promise<void> {
     try {
-      const email = profile.emails?.[0]?.value;
-      if (!email) {
+      const primaryEmail = profile.emails?.[0] as
+        | { value?: string; verified?: boolean }
+        | undefined;
+      const email = primaryEmail?.value;
+      if (!email || primaryEmail?.verified === false) {
         done(
           new UnauthorizedException(
             'A conta GitHub não retornou um email verificado',

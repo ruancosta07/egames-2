@@ -4,9 +4,11 @@ import { PassportModule } from '@nestjs/passport';
 import { UsersModule } from '../users/users.module.js';
 import { getJwtSecret } from './auth.constants.js';
 import { AuthController } from './auth.controller.js';
+import { AuthRepository } from './auth.repository.js';
 import { AuthService } from './auth.service.js';
 import { GithubOAuthGuard } from './guards/github-oauth.guard.js';
 import { GoogleOAuthGuard } from './guards/google-oauth.guard.js';
+import { OAuthSecurityService } from './oauth-security.service.js';
 import { GithubStrategy } from './strategies/github.strategy.js';
 import { GoogleStrategy } from './strategies/google.strategy.js';
 import { JwtStrategy } from './strategies/jwt.strategy.js';
@@ -25,7 +27,9 @@ import { JwtStrategy } from './strategies/jwt.strategy.js';
   ],
   controllers: [AuthController],
   providers: [
+    AuthRepository,
     AuthService,
+    OAuthSecurityService,
     JwtStrategy,
     GoogleStrategy,
     GithubStrategy,
