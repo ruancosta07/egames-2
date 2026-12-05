@@ -32,6 +32,7 @@
     "db:studio": "bun --bun drizzle-kit studio"
   },
   "dependencies": {
+    "@nestjs/bullmq": "^12.0.2",
     "@nestjs/common": "^12.0.1",
     "@nestjs/core": "^12.0.1",
     "@nestjs/drizzle": "^0.0.2",
@@ -44,6 +45,7 @@
     "@scalar/nestjs-api-reference": "^1.2.45",
     "@supabase/supabase-js": "^2.101.1",
     "bcrypt": "^6.0.0",
+    "bullmq": "^6.7.12",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
     "dotenv": "^17.3.1",

@@ -1,9 +1,12 @@
 import { createElement } from 'react';
 import { render } from 'react-email';
+import { vi } from 'vitest';
 import { MagicLinkEmail } from '../../emails/magic-link-email.js';
 import { OrderConfirmationEmail } from '../../emails/order-confirmation-email.js';
 import { PasswordResetEmail } from '../../emails/password-reset-email.js';
 import { WelcomeEmail } from '../../emails/welcome-email.js';
+import { EMAIL_QUEUE_DEFAULT_JOB_OPTIONS } from '../queues/email.queue.js';
+import { MailService } from './mail.service.js';
 
 describe('React Email templates', () => {
   it('renders PasswordResetEmail with the verification code', async () => {
@@ -69,5 +72,55 @@ describe('React Email templates', () => {
     expect(html).toContain('Mouse Gamer');
     expect(html).toContain('300.00');
     expect(html).toContain('PIX');
+  });
+});
+
+describe('MailService', () => {
+  it('enqueues email jobs into BullMQ when queue is available', async () => {
+    const emailSenderMock = {
+      sendWelcomeEmail: vi.fn(),
+      sendPasswordResetCode: vi.fn(),
+      sendMagicLinkEmail: vi.fn(),
+      sendOrderConfirmationEmail: vi.fn(),
+      sendOrderStatusEmail: vi.fn(),
+    };
+    const queueMock = {
+      add: vi.fn().mockResolvedValue({ id: 'job-1' }),
+    };
+
+    const service = new MailService(
+      emailSenderMock as never,
+      queueMock as never,
+    );
+
+    await service.sendWelcomeEmail('user@example.com', 'Ruan');
+    await service.sendPasswordResetCode('user@example.com', '123456', 'Ruan');
+
+    expect(queueMock.add).toHaveBeenCalledWith(
+      'welcome',
+      { email: 'user@example.com', name: 'Ruan' },
+      EMAIL_QUEUE_DEFAULT_JOB_OPTIONS,
+    );
+    expect(queueMock.add).toHaveBeenCalledWith(
+      'password_reset',
+      { email: 'user@example.com', code: '123456', name: 'Ruan' },
+      EMAIL_QUEUE_DEFAULT_JOB_OPTIONS,
+    );
+    expect(emailSenderMock.sendWelcomeEmail).not.toHaveBeenCalled();
+  });
+
+  it('falls back to EmailSenderService when queue is not injected', async () => {
+    const emailSenderMock = {
+      sendWelcomeEmail: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const service = new MailService(emailSenderMock as never, undefined);
+
+    await service.sendWelcomeEmail('user@example.com', 'Ruan');
+
+    expect(emailSenderMock.sendWelcomeEmail).toHaveBeenCalledWith(
+      'user@example.com',
+      'Ruan',
+    );
   });
 });
