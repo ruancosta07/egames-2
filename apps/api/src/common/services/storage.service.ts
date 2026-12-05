@@ -74,4 +74,61 @@ export class StorageService {
 
     return imageUrls;
   }
+
+  async uploadBannerImage(
+    file: UploadedFile,
+    compressToWebp = true,
+  ): Promise<string> {
+    const supabase = this.getClient();
+
+    let buffer = file.buffer;
+    let originalname = file.originalname;
+    let contentType = file.mimetype;
+
+    if (compressToWebp) {
+      buffer = await sharp(file.buffer).webp({ quality: 80 }).toBuffer();
+      originalname = originalname.replace(/\.[^/.]+$/, '.webp');
+      contentType = 'image/webp';
+    }
+
+    const fileName = `banners/${Date.now()}-${originalname}`;
+    const arrayBufferImage = Uint8Array.from(buffer).buffer;
+
+    const { error: uploadError } = await supabase.storage
+      .from(this.bucketName)
+      .upload(fileName, arrayBufferImage, {
+        contentType,
+        upsert: false,
+      });
+
+    if (uploadError) {
+      throw new InternalServerErrorException(uploadError.message);
+    }
+
+    const { data: imageUrl } = supabase.storage
+      .from(this.bucketName)
+      .getPublicUrl(fileName);
+
+    return imageUrl.publicUrl;
+  }
+
+  async deleteImageByUrl(publicUrl: string): Promise<void> {
+    const marker = `/object/public/${this.bucketName}/`;
+    const index = publicUrl.indexOf(marker);
+    if (index === -1) {
+      return;
+    }
+
+    const filePath = decodeURIComponent(
+      publicUrl.slice(index + marker.length),
+    );
+    const supabase = this.getClient();
+    const { error } = await supabase.storage
+      .from(this.bucketName)
+      .remove([filePath]);
+
+    if (error) {
+      throw new InternalServerErrorException(error.message);
+    }
+  }
 }
