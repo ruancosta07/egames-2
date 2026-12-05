@@ -1,58 +1,139 @@
-![Slide 16_9 - 1 (3) (1)](https://github.com/user-attachments/assets/8afa230a-2941-46e6-9bb0-a615a0f532e6)
+# Egames
 
-<div>
+Plataforma de e-commerce para hardware e periféricos gamer, construída com **Bun**, **Turborepo**, **NestJS 12**, **Drizzle ORM**, **PostgreSQL**, **Redis**, **BullMQ**, **Stripe** e **Cloudflare R2**.
 
-![TailwindCSS](https://img.shields.io/badge/tailwindcss-%2338B2AC.svg?style=for-the-badge&logo=tailwind-css&logoColor=white)
-![Next.js](https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=next.js&logoColor=white)
-![NestJS](https://img.shields.io/badge/NestJS-E0234E?style=for-the-badge&logo=nestjs&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-316192?style=for-the-badge&logo=postgresql&logoColor=white)
-![Bun](https://img.shields.io/badge/Bun-000000?style=for-the-badge&logo=bun&logoColor=white)
-![Turborepo](https://img.shields.io/badge/Turborepo-EF4444?style=for-the-badge&logo=turborepo&logoColor=white)
+---
 
-</div>
+## Visão Geral da Arquitetura
 
-# Egames | Ecommerce gamer moderno
+```mermaid
+flowchart LR
+  Client["🖥️ Web / Mobile Client"]
 
-O projeto egames é um ecommerce moderno voltado para venda de itens gamers, onde os usuários podem criar sua conta, fazer login (email/senha ou OAuth com Google e GitHub), adicionar produtos no carrinho e em seus favoritos, além de finalizar suas compras e avaliar os produtos comprados.
+  subgraph API["⚙️ NestJS 12 API (apps/api)"]
+    Guards["AuthGuard / AdminGuard / RateLimitGuard"]
+    Modules["Domínios: Auth · Products · Banners · Coupons · Shipping · Orders · Payments"]
+    QueueProd["MailService (Producer)"]
+  end
 
-As principais funcionalidades do projeto são:
+  subgraph Data["🗄️ Persistência & Cache"]
+    PG[("PostgreSQL\n(Drizzle ORM)")]
+    Redis[("Redis\n(Cache · Rate Limit · BullMQ)")]
+  end
 
-- Criação de conta e autenticação via JWT ou OAuth 2.0 (Google / GitHub)
-- Recuperação de senha e emails transacionais com React Email
-- Modo escuro e claro
-- Carrinho de compras
-- Lista de favoritos
-- Finalização das compras
-- Avaliação de produtos comprados
+  subgraph Workers["⚡ Processamento Assíncrono"]
+    BullMQ["BullMQ (fila: emails)"]
+    EmailProc["EmailProcessor\n(React Email + Nodemailer)"]
+  end
 
-Para acessar o projeto <a href="https://ruancosta-egames-2.vercel.app/">clique aqui</a>
+  subgraph External["☁️ Serviços Externos"]
+    Stripe["Stripe\n(Checkout · Webhooks · Refunds)"]
+    R2["Cloudflare R2\n(Imagens WebP)"]
+    SMTP["SMTP Server"]
+  end
 
-## Estrutura do monorepo (Turborepo + Bun)
+  Client -->|REST / HTTPS| Guards --> Modules
+  Modules -->|Transações & Queries| PG
+  Modules -->|Cache & Rate Limit| Redis
+  Modules -->|Upload / Delete| R2
+  Modules -->|Checkout & Refunds| Stripe
+  Stripe -->|Signed Webhooks| Modules
+  Modules --> QueueProd -->|Enqueue Job| BullMQ
+  BullMQ <-->|Estado da Fila| Redis
+  BullMQ -->|Consume| EmailProc -->|Send| SMTP
+```
 
-- [`apps/web`](./apps/web) — Frontend em Next.js 16 + React 19 + TailwindCSS
-- [`apps/api`](./apps/api) — API REST em NestJS 12 + Drizzle ORM (PostgreSQL) + Bun + Supabase Storage
-  - Scalar API Reference em `/docs`
-  - Swagger UI em `/api-docs`
-  - OpenAPI JSON / YAML em `/openapi.json` e `/openapi.yaml`
+---
 
-## Como executar localmente
+## Fluxos Principais
+
+### 1. Fluxo de Checkout, Cupons, Frete e Pagamento
+
+```mermaid
+flowchart LR
+  User["🛒 Cliente"]
+
+  subgraph Quote["1. Cotação de Frete"]
+    ShipCtrl["POST /shipping/quote"]
+    RedisCache[("Redis Cache\nTTL 30m")]
+    CalcShip["Calcula PAC · SEDEX · Expresso"]
+  end
+
+  subgraph Checkout["2. Validação & Checkout"]
+    PayCtrl["POST /orders/:id/checkout"]
+    Validate["Valida Pedido · Estoque\nCupom (validade/usos/produtos) · Frete"]
+    PG[("PostgreSQL")]
+    StripeAPI["Stripe Checkout Session"]
+  end
+
+  subgraph Webhook["3. Confirmação Assíncrona"]
+    StripeWH["Webhook\ncheckout.session.completed"]
+    Confirm["Confirma Pedido · Baixa Estoque\nIncrementa Cupom"]
+    EmailQ["BullMQ (emails)\norder_confirmation"]
+  end
+
+  User -->|CEP + itens| ShipCtrl --> RedisCache
+  RedisCache -->|Cache miss| CalcShip --> RedisCache
+  RedisCache -->|Opções| User
+
+  User -->|Cupom + Frete| PayCtrl --> Validate
+  Validate <--> PG
+  Validate -->|Total server-side| StripeAPI -->|checkoutUrl| User
+
+  StripeAPI -->|Evento assinado| StripeWH --> Confirm
+  Confirm --> PG
+  Confirm -->|Enqueue| EmailQ
+```
+
+### 2. Fluxo Assíncrono de E-mails (BullMQ)
+
+```mermaid
+flowchart LR
+  Trigger["Evento HTTP / Webhook\n(Cadastro · Reset · Pedido)"] --> MailSvc["MailService"]
+  MailSvc -->|add job| Q["Fila 'emails' (Redis)\n3 tentativas · backoff exponencial"]
+  Q --> Worker["EmailProcessor (@Processor)"]
+  Worker --> Render["React Email\n(HTML + PlainText)"]
+  Render --> SMTP["Nodemailer SMTP"]
+  SMTP -->|Falha transitória| Q
+```
+
+### 3. Fluxo de Banners e Mídia (Cloudflare R2)
+
+```mermaid
+flowchart LR
+  Admin["Admin (AuthGuard + AdminGuard)"] -->|Multipart Upload| BannersCtrl["BannersController"]
+  BannersCtrl --> Sharp["StorageService (Sharp -> WebP)"]
+  Sharp -->|Upload| Bucket["Cloudflare R2 (banners/)"]
+  Bucket -->|Public URL| DB[("PostgreSQL (banners)")]
+  Storefront["Vitrine Pública (GET /banners)"] -->|Filtra ativos + janela startsAt/endsAt + displayOrder| DB
+```
+
+---
+
+Para detalhes técnicos aprofundados sobre modelagem, consistência transacional e trade-offs, consulte [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md).
+
+---
+
+## Como Rodar Localmente
 
 ```bash
-# Instalar dependências de todo o workspace com Bun
+# 1. Instalar dependências
 bun install
 
-# Configurar variáveis de ambiente da API
-cp apps/api/.env.example apps/api/.env
+# 2. Subir PostgreSQL e Redis
+docker compose up -d
 
-# Rodar web e api simultaneamente com Turborepo
-bun dev
+# 3. Aplicar schema e iniciar API em desenvolvimento
+cd apps/api
+bun run db:push
+bun run dev
+```
 
-# Build de produção
-bun run build
+### Testes e Qualidade
 
-# Lint
-bun run lint
-
-# Testes
-bun run test
+```bash
+cd apps/api
+bun run test      # Testes unitários (Vitest)
+bun run test:e2e  # Testes E2E (Vitest + Supertest)
+bun run lint      # Lint (Oxlint)
 ```
