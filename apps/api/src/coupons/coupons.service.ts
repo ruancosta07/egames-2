@@ -1,0 +1,189 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { CouponsRepository } from './coupons.repository.js';
+import type { Coupon } from './coupons.schema.js';
+import type { CreateCouponDto } from './dto/create-coupon.dto.js';
+import type { UpdateCouponDto } from './dto/update-coupon.dto.js';
+
+@Injectable()
+export class CouponsService {
+  constructor(private readonly couponsRepository: CouponsRepository) {}
+
+  async findAll() {
+    return this.couponsRepository.findAll();
+  }
+
+  async create(dto: CreateCouponDto) {
+    const code = dto.code.trim().toUpperCase();
+    const existing = await this.couponsRepository.findByCode(code);
+    if (existing) {
+      throw new ConflictException(`Cupom ${code} já existe`);
+    }
+
+    if (dto.discountType === 'percentage' && dto.discountValue > 100) {
+      throw new BadRequestException(
+        'Desconto percentual não pode ser maior que 100%',
+      );
+    }
+
+    return this.couponsRepository.create({
+      code,
+      discountType: dto.discountType,
+      discountValue: dto.discountValue.toFixed(2),
+      minOrderAmount:
+        dto.minOrderAmount !== undefined ? dto.minOrderAmount.toFixed(2) : null,
+      maxUses: dto.maxUses ?? null,
+      startsAt: dto.startsAt ? new Date(dto.startsAt) : null,
+      expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
+      applicableProductIds: dto.applicableProductIds ?? null,
+      applicableCategoryIds: dto.applicableCategoryIds ?? null,
+      isActive: dto.isActive ?? true,
+    });
+  }
+
+  async update(id: string, dto: UpdateCouponDto) {
+    const existing = await this.couponsRepository.findById(id);
+    if (!existing) {
+      throw new NotFoundException('Cupom não encontrado');
+    }
+
+    const code = dto.code ? dto.code.trim().toUpperCase() : undefined;
+    if (code && code !== existing.code) {
+      const duplicate = await this.couponsRepository.findByCode(code);
+      if (duplicate) {
+        throw new ConflictException(`Cupom ${code} já existe`);
+      }
+    }
+
+    return this.couponsRepository.update(id, {
+      ...(code !== undefined ? { code } : {}),
+      ...(dto.discountType !== undefined
+        ? { discountType: dto.discountType }
+        : {}),
+      ...(dto.discountValue !== undefined
+        ? { discountValue: dto.discountValue.toFixed(2) }
+        : {}),
+      ...(dto.minOrderAmount !== undefined
+        ? {
+            minOrderAmount:
+              dto.minOrderAmount !== null
+                ? dto.minOrderAmount.toFixed(2)
+                : null,
+          }
+        : {}),
+      ...(dto.maxUses !== undefined ? { maxUses: dto.maxUses } : {}),
+      ...(dto.startsAt !== undefined
+        ? { startsAt: dto.startsAt ? new Date(dto.startsAt) : null }
+        : {}),
+      ...(dto.expiresAt !== undefined
+        ? { expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null }
+        : {}),
+      ...(dto.applicableProductIds !== undefined
+        ? { applicableProductIds: dto.applicableProductIds }
+        : {}),
+      ...(dto.applicableCategoryIds !== undefined
+        ? { applicableCategoryIds: dto.applicableCategoryIds }
+        : {}),
+      ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+    });
+  }
+
+  async remove(id: string) {
+    const deleted = await this.couponsRepository.delete(id);
+    if (!deleted) {
+      throw new NotFoundException('Cupom não encontrado');
+    }
+    return { message: 'Cupom removido com sucesso' };
+  }
+
+  async validateAndCalculateDiscount(
+    rawCode: string,
+    orderSubtotalCents: number,
+    now = new Date(),
+    items?: { productId: string; categoryId?: string | null; subtotalCents: number }[],
+  ): Promise<{ coupon: Coupon; discountCents: number }> {
+    const code = rawCode.trim().toUpperCase();
+    const coupon = await this.couponsRepository.findByCode(code);
+
+    if (!coupon || !coupon.isActive) {
+      throw new BadRequestException('Cupom inválido ou inativo');
+    }
+
+    if (coupon.startsAt && coupon.startsAt > now) {
+      throw new BadRequestException('Cupom ainda não está vigente');
+    }
+
+    if (coupon.expiresAt && coupon.expiresAt < now) {
+      throw new BadRequestException('Cupom expirado');
+    }
+
+    if (coupon.maxUses !== null && coupon.usedCount >= coupon.maxUses) {
+      throw new BadRequestException('Limite de usos do cupom atingido');
+    }
+
+    if (coupon.minOrderAmount !== null) {
+      const minCents = Math.round(Number(coupon.minOrderAmount) * 100);
+      if (orderSubtotalCents < minCents) {
+        throw new BadRequestException(
+          `Valor mínimo do pedido para este cupom é R$ ${Number(coupon.minOrderAmount).toFixed(2)}`,
+        );
+      }
+    }
+
+    let eligibleSubtotalCents = orderSubtotalCents;
+    const hasProductRestriction =
+      Array.isArray(coupon.applicableProductIds) &&
+      coupon.applicableProductIds.length > 0;
+    const hasCategoryRestriction =
+      Array.isArray(coupon.applicableCategoryIds) &&
+      coupon.applicableCategoryIds.length > 0;
+
+    if (hasProductRestriction || hasCategoryRestriction) {
+      if (!items || items.length === 0) {
+        throw new BadRequestException(
+          'Cupom restrito a produtos ou categorias específicas',
+        );
+      }
+
+      const eligibleItems = items.filter((item) => {
+        const matchesProduct =
+          hasProductRestriction &&
+          coupon.applicableProductIds!.includes(item.productId);
+        const matchesCategory =
+          hasCategoryRestriction &&
+          item.categoryId &&
+          coupon.applicableCategoryIds!.includes(item.categoryId);
+        return matchesProduct || matchesCategory;
+      });
+
+      if (eligibleItems.length === 0) {
+        throw new BadRequestException(
+          'Cupom não aplicável aos produtos do pedido',
+        );
+      }
+
+      eligibleSubtotalCents = eligibleItems.reduce(
+        (sum, item) => sum + item.subtotalCents,
+        0,
+      );
+    }
+
+    const value = Number(coupon.discountValue);
+    let discountCents =
+      coupon.discountType === 'percentage'
+        ? Math.round((eligibleSubtotalCents * value) / 100)
+        : Math.round(value * 100);
+
+    discountCents = Math.max(0, Math.min(discountCents, eligibleSubtotalCents));
+
+    return { coupon, discountCents };
+  }
+
+  async incrementUsage(code: string): Promise<void> {
+    await this.couponsRepository.incrementUsage(code.trim().toUpperCase());
+  }
+}

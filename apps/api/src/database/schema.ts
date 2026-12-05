@@ -232,6 +232,8 @@ export const relations = defineRelations(
 
 export type Database = NodePgDatabase<typeof relations>;
 
+export * from '../banners/banners.schema.js';
+export * from '../coupons/coupons.schema.js';
 export * from '../orders/orders.schema.js';
 export * from '../products/products.schema.js';
 export * from '../users/user-items.schema.js';
