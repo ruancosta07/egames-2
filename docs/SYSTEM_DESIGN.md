@@ -8,17 +8,11 @@ A plataforma **Egames** é um e-commerce de hardware e periféricos gamer estrut
 
 ## 2. Arquitetura de Alto Nível
 
-```mermaid
-flowchart LR
-  Client["Web / Mobile Client"] -->|HTTP / REST| API["NestJS 12 API (apps/api)"]
-  API -->|Drizzle ORM| PG["PostgreSQL"]
-  API -->|Cache / Rate Limit / BullMQ| Redis["Redis"]
-  API -->|Enqueue Jobs| BullMQ["BullMQ (emails queue)"]
-  BullMQ -->|Worker| EmailProc["EmailProcessor (React Email + Nodemailer)"]
-  API -->|Upload / Delete Media| Storage["Cloudflare R2"]
-  API -->|Checkout / Refunds| Stripe["Stripe API"]
-  Stripe -->|Signed Webhooks| API
-```
+![Egames Platform: System Design](./assets/system-design.svg)
+
+### Fluxo de Compra & Reserva de Estoque (30 min)
+
+![Egames Platform: Fluxo de Compra](./assets/fluxo-compra.svg)
 
 ---
 
