@@ -522,9 +522,9 @@ export class UsersRepository {
     productId: string,
     quantity = 1,
   ): Promise<CartMutationResult> {
-    return this.db.transaction(async (tx) => {
-      await releaseExpiredOrderReservationsInTx(tx);
+    await this.db.transaction((tx) => releaseExpiredOrderReservationsInTx(tx));
 
+    return this.db.transaction(async (tx) => {
       const [product] = await tx
         .select({
           id: products.id,
@@ -577,9 +577,9 @@ export class UsersRepository {
     productId: string,
     quantity: number,
   ): Promise<CartMutationResult> {
-    return this.db.transaction(async (tx) => {
-      await releaseExpiredOrderReservationsInTx(tx);
+    await this.db.transaction((tx) => releaseExpiredOrderReservationsInTx(tx));
 
+    return this.db.transaction(async (tx) => {
       const [product] = await tx
         .select({
           id: products.id,
@@ -682,9 +682,9 @@ export class UsersRepository {
     userId: string,
     productId: string,
   ): Promise<CartMutationResult> {
-    return this.db.transaction(async (tx) => {
-      await releaseExpiredOrderReservationsInTx(tx);
+    await this.db.transaction((tx) => releaseExpiredOrderReservationsInTx(tx));
 
+    return this.db.transaction(async (tx) => {
       const [product] = await tx
         .select({
           id: products.id,

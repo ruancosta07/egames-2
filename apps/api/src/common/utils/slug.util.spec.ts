@@ -9,4 +9,10 @@ describe('slugify', () => {
       'teclado-mecanico-sem-fio-edicao-especial',
     );
   });
+
+  it('never returns an empty string for punctuation-only or whitespace inputs', () => {
+    expect(slugify('!!!')).toBe('item');
+    expect(slugify('   ')).toBe('item');
+    expect(slugify('🎮')).toBe('item');
+  });
 });

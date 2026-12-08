@@ -203,9 +203,9 @@ export class ListsRepository {
     userId: string,
     listId: string,
   ): Promise<AddListToCartResult> {
-    return this.db.transaction(async (tx) => {
-      await releaseExpiredOrderReservationsInTx(tx);
+    await this.db.transaction((tx) => releaseExpiredOrderReservationsInTx(tx));
 
+    return this.db.transaction(async (tx) => {
       const items = await tx
         .select({
           productId: userListItems.productId,

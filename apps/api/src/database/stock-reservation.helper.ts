@@ -1,8 +1,11 @@
-import { and, asc, eq, inArray, isNotNull, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import {
+  cartItems,
+  carts,
   type Database,
   orderItems,
   orders,
+  payments,
   products,
 } from './schema.js';
 
@@ -101,6 +104,87 @@ export async function lockAndCommitReservedStockInTx(
   }
 }
 
+export function toCents(value: string | number | null | undefined): number {
+  if (value === null || value === undefined) {
+    return 0;
+  }
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(parsed)) {
+    return 0;
+  }
+  return Math.round(parsed * 100);
+}
+
+export function calculateItemsDiscountCents(
+  items: Array<{
+    price: string | number;
+    oldPrice?: string | number | null;
+    quantity: number;
+  }>,
+): number {
+  return items.reduce((sum, item) => {
+    const priceCents = toCents(item.price);
+    const oldPriceCents =
+      item.oldPrice !== null && item.oldPrice !== undefined
+        ? toCents(item.oldPrice)
+        : priceCents;
+    return sum + Math.max(0, oldPriceCents - priceCents) * item.quantity;
+  }, 0);
+}
+
+export async function removeConfirmedOrderItemsFromCartInTx(
+  tx: DbTransaction,
+  userId: string,
+  items: Array<{ productId: string | null; quantity: number }>,
+): Promise<void> {
+  const validItems = items.filter(
+    (item): item is { productId: string; quantity: number } =>
+      Boolean(item.productId) && item.quantity > 0,
+  );
+  if (validItems.length === 0) {
+    return;
+  }
+
+  const [userCart] = await tx
+    .select({ id: carts.id })
+    .from(carts)
+    .where(eq(carts.userId, userId))
+    .limit(1);
+
+  if (!userCart) {
+    return;
+  }
+
+  const aggregated = aggregateQuantitiesByProduct(validItems);
+  for (const item of aggregated) {
+    const deleted = await tx
+      .delete(cartItems)
+      .where(
+        and(
+          eq(cartItems.cartId, userCart.id),
+          eq(cartItems.productId, item.productId),
+          lte(cartItems.quantity, item.quantity),
+        ),
+      )
+      .returning({ id: cartItems.id });
+
+    if (deleted.length === 0) {
+      await tx
+        .update(cartItems)
+        .set({
+          quantity: sql`${cartItems.quantity} - ${item.quantity}`,
+        })
+        .where(
+          and(
+            eq(cartItems.cartId, userCart.id),
+            eq(cartItems.productId, item.productId),
+            gt(cartItems.quantity, item.quantity),
+          ),
+        );
+    }
+  }
+}
+
 export async function releaseSingleOrderReservationInTx(
   tx: DbTransaction,
   orderId: string,
@@ -119,11 +203,37 @@ export async function releaseSingleOrderReservationInTx(
     .update(orders)
     .set({
       status: 'canceled',
+      fulfillmentStatus: 'canceled',
       canceledAt: now,
       reservedUntil: null,
       cancelReason,
     })
     .where(eq(orders.id, orderId));
+
+  await tx
+    .update(orders)
+    .set({
+      paymentStatus: 'failed',
+    })
+    .where(
+      and(
+        eq(orders.id, orderId),
+        eq(orders.paymentStatus, 'awaiting_payment'),
+      ),
+    );
+
+  await tx
+    .update(payments)
+    .set({
+      status: 'failed',
+      failureReason: cancelReason,
+    })
+    .where(
+      and(
+        eq(payments.orderId, orderId),
+        eq(payments.status, 'awaiting_payment'),
+      ),
+    );
 
   await lockAndRestoreReservedStockInTx(tx, items);
 }
@@ -164,11 +274,37 @@ export async function releaseExpiredOrderReservationsInTx(
     .update(orders)
     .set({
       status: 'canceled',
+      fulfillmentStatus: 'canceled',
       canceledAt: now,
       reservedUntil: null,
       cancelReason: ORDER_EXPIRATION_CANCEL_REASON,
     })
     .where(inArray(orders.id, expiredIds));
+
+  await tx
+    .update(orders)
+    .set({
+      paymentStatus: 'failed',
+    })
+    .where(
+      and(
+        inArray(orders.id, expiredIds),
+        eq(orders.paymentStatus, 'awaiting_payment'),
+      ),
+    );
+
+  await tx
+    .update(payments)
+    .set({
+      status: 'failed',
+      failureReason: ORDER_EXPIRATION_CANCEL_REASON,
+    })
+    .where(
+      and(
+        inArray(payments.orderId, expiredIds),
+        eq(payments.status, 'awaiting_payment'),
+      ),
+    );
 
   await lockAndRestoreReservedStockInTx(tx, items);
 
