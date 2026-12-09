@@ -1,4 +1,8 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { StorageService } from '../common/services/storage.service.js';
 import { CategoriesRepository } from './categories.repository.js';
@@ -21,9 +25,16 @@ describe('ProductsService', () => {
       incrementViews: vi.fn().mockResolvedValue(null),
       searchWithComments: vi.fn().mockResolvedValue([]),
       create: vi.fn().mockResolvedValue({ id: 'prod-1', title: 'Headset' }),
+      findById: vi.fn().mockResolvedValue({
+        id: 'prod-1',
+        title: 'Headset',
+        price: '100.00',
+        oldPrice: '150.00',
+        slug: 'headset',
+      }),
       existsById: vi.fn().mockResolvedValue(true),
       update: vi.fn().mockResolvedValue({ id: 'prod-1', title: 'Headset' }),
-      deleteById: vi.fn().mockResolvedValue(true),
+      deleteByIdSafely: vi.fn().mockResolvedValue('deleted'),
       addCommentAndList: vi.fn().mockResolvedValue([]),
       findFinishedSalesWithItems: vi.fn().mockResolvedValue([]),
     };
@@ -98,5 +109,86 @@ describe('ProductsService', () => {
         section: 'ofertas',
       }),
     ).rejects.toThrow(NotFoundException);
+  });
+
+  it('throws ConflictException when removing product with active reservations or pending order items', async () => {
+    productsRepositoryMock.deleteByIdSafely.mockResolvedValueOnce(
+      'has_active_reservations',
+    );
+
+    await expect(service.remove('prod-1')).rejects.toThrow(ConflictException);
+  });
+
+  it('throws NotFoundException when removing non-existent product', async () => {
+    productsRepositoryMock.deleteByIdSafely.mockResolvedValueOnce('not_found');
+
+    await expect(service.remove('prod-1')).rejects.toThrow(NotFoundException);
+  });
+
+  it('rejects non-positive price, oldPrice < price, and non-string specifications on create', async () => {
+    await expect(
+      service.create({
+        title: 'Mouse',
+        description: 'Gamer',
+        price: '0.00',
+        category: 'perifericos',
+        section: 'ofertas',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.create({
+        title: 'Mouse',
+        description: 'Gamer',
+        price: '100.00',
+        oldPrice: '90.00',
+        category: 'perifericos',
+        section: 'ofertas',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.create({
+        title: 'Mouse',
+        description: 'Gamer',
+        price: '100.00',
+        category: 'perifericos',
+        section: 'ofertas',
+        specifications: { dpi: 16000 as unknown as string },
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('validates oldPrice against existing price, allows clearing oldPrice to null, and keeps slug stable when title changes', async () => {
+    await expect(
+      service.update('prod-1', { oldPrice: '90.00' }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.update('prod-1', { price: '200.00' }),
+    ).rejects.toThrow(BadRequestException);
+
+    await service.update('prod-1', {
+      title: 'Headset Novo',
+      oldPrice: null,
+    });
+
+    expect(productsRepositoryMock.update).toHaveBeenCalledWith(
+      'prod-1',
+      expect.objectContaining({
+        title: 'Headset Novo',
+        oldPrice: null,
+      }),
+    );
+    const updatePayload = productsRepositoryMock.update.mock.calls.at(-1)?.[1];
+    expect(updatePayload).not.toHaveProperty('slug');
+
+    await service.update('prod-1', { slug: 'Headset Custom Slug' });
+    expect(productsRepositoryMock.update).toHaveBeenLastCalledWith(
+      'prod-1',
+      expect.objectContaining({
+        slug: 'headset-custom-slug',
+      }),
+    );
   });
 });

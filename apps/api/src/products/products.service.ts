@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -8,7 +9,11 @@ import type { UploadedFile } from '../common/types/auth.types.js';
 import { slugify } from '../common/utils/slug.util.js';
 import { CategoriesRepository } from './categories.repository.js';
 import { CreateCommentDto } from './dto/create-comment.dto.js';
-import { CreateProductDto } from './dto/create-product.dto.js';
+import {
+  CreateProductDto,
+  DECIMAL_PRICE_REGEX,
+  isPlainStringRecord,
+} from './dto/create-product.dto.js';
 import { ListProductsQueryDto } from './dto/list-products-query.dto.js';
 import { UpdateProductDto } from './dto/update-product.dto.js';
 import {
@@ -34,6 +39,57 @@ export class ProductsService {
     const category = await this.categoriesRepository.findById(categoryId);
     if (!category) {
       throw new NotFoundException('Categoria não encontrada');
+    }
+  }
+
+  private parseDecimalCents(
+    value: string,
+    fieldName: string,
+    options?: { mustBePositive?: boolean },
+  ): number {
+    if (typeof value !== 'string' || !DECIMAL_PRICE_REGEX.test(value)) {
+      throw new BadRequestException(
+        `${fieldName} deve ser uma string decimal válida com até 2 casas decimais`,
+      );
+    }
+
+    const [wholePart, fracPart = ''] = value.split('.');
+    const cents =
+      Number(wholePart) * 100 + Number(fracPart.padEnd(2, '0'));
+    if (!Number.isSafeInteger(cents)) {
+      throw new BadRequestException(`${fieldName} inválido`);
+    }
+
+    if (options?.mustBePositive && cents <= 0) {
+      throw new BadRequestException(`${fieldName} deve ser maior que zero`);
+    }
+
+    return cents;
+  }
+
+  private validatePriceAndOldPrice(
+    price: string,
+    oldPrice?: string | null,
+  ): void {
+    const priceCents = this.parseDecimalCents(price, 'price', {
+      mustBePositive: true,
+    });
+
+    if (oldPrice !== undefined && oldPrice !== null) {
+      const oldPriceCents = this.parseDecimalCents(oldPrice, 'oldPrice');
+      if (oldPriceCents < priceCents) {
+        throw new BadRequestException(
+          'oldPrice deve ser maior ou igual a price',
+        );
+      }
+    }
+  }
+
+  private validateSpecifications(specifications: unknown): void {
+    if (!isPlainStringRecord(specifications)) {
+      throw new BadRequestException(
+        'specifications deve ser um objeto plano com valores do tipo string',
+      );
     }
   }
 
@@ -93,6 +149,11 @@ export class ProductsService {
   }
 
   async create(dto: CreateProductDto, files: UploadedFile[] = []) {
+    this.validatePriceAndOldPrice(dto.price, dto.oldPrice);
+    if (dto.specifications !== undefined) {
+      this.validateSpecifications(dto.specifications);
+    }
+
     await this.ensureCategoryExists(dto.categoryId);
 
     const uploadedUrls = await this.storageService.uploadProductImages(files);
@@ -124,18 +185,30 @@ export class ProductsService {
   }
 
   async update(id: string, dto: UpdateProductDto) {
-    const exists = await this.productsRepository.existsById(id);
-    if (!exists) {
+    const existing = await this.productsRepository.findById(id);
+    if (!existing) {
       throw new NotFoundException('Produto não encontrado');
+    }
+
+    if (
+      dto.price !== undefined ||
+      (dto.oldPrice !== undefined && dto.oldPrice !== null)
+    ) {
+      const effectivePrice = dto.price ?? existing.price;
+      const effectiveOldPrice =
+        dto.oldPrice !== undefined ? dto.oldPrice : existing.oldPrice;
+      this.validatePriceAndOldPrice(effectivePrice, effectiveOldPrice);
+    }
+
+    if (dto.specifications !== undefined) {
+      this.validateSpecifications(dto.specifications);
     }
 
     await this.ensureCategoryExists(dto.categoryId);
 
     const updated = await this.productsRepository.update(id, {
-      ...(dto.title !== undefined && {
-        title: dto.title,
-        slug: slugify(dto.title),
-      }),
+      ...(dto.title !== undefined && { title: dto.title }),
+      ...(dto.slug !== undefined && { slug: slugify(dto.slug) }),
       ...(dto.description !== undefined && { description: dto.description }),
       ...(dto.price !== undefined && { price: dto.price }),
       ...(dto.oldPrice !== undefined && { oldPrice: dto.oldPrice }),
@@ -156,6 +229,10 @@ export class ProductsService {
       ...(dto.lengthCm !== undefined && { lengthCm: dto.lengthCm }),
     });
 
+    if (!updated) {
+      throw new NotFoundException('Produto não encontrado');
+    }
+
     return {
       message: 'Produto atualizado com sucesso',
       product: updated,
@@ -163,9 +240,15 @@ export class ProductsService {
   }
 
   async remove(id: string) {
-    const deleted = await this.productsRepository.deleteById(id);
-    if (!deleted) {
+    const outcome = await this.productsRepository.deleteByIdSafely(id);
+    if (outcome === 'not_found') {
       throw new NotFoundException('Produto não encontrado');
+    }
+
+    if (outcome === 'has_active_reservations') {
+      throw new ConflictException(
+        'Não é possível excluir um produto com estoque reservado ou vinculado a pedidos pendentes',
+      );
     }
 
     return { message: 'Produto excluído com sucesso' };

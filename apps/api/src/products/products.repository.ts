@@ -17,6 +17,8 @@ import {
 import {
   categories,
   type Database,
+  orderItems,
+  orders,
   productComments,
   products,
   type Product,
@@ -180,13 +182,9 @@ export class ProductsRepository {
     }
 
     if (query.inStock === true) {
-      conditions.push(
-        gt(sql`${products.stockQuantity} - ${products.reservedQuantity}`, 0),
-      );
+      conditions.push(gt(products.stockQuantity, 0));
     } else if (query.inStock === false) {
-      conditions.push(
-        lte(sql`${products.stockQuantity} - ${products.reservedQuantity}`, 0),
-      );
+      conditions.push(lte(products.stockQuantity, 0));
     }
 
     if (query.search) {
@@ -205,19 +203,22 @@ export class ProductsRepository {
     return conditions.length > 0 ? and(...conditions) : undefined;
   }
 
-  private buildOrderBy(sort: ProductSortOption = 'newest'): SQL {
+  private buildOrderBy(sort: ProductSortOption = 'newest'): SQL[] {
     switch (sort) {
       case 'price_asc':
-        return asc(products.price);
+        return [asc(products.price), asc(products.id)];
       case 'price_desc':
-        return desc(products.price);
+        return [desc(products.price), asc(products.id)];
       case 'most_viewed':
-        return desc(products.views);
+        return [desc(products.views), asc(products.id)];
       case 'best_rated':
-        return sql`(SELECT COALESCE(AVG(${productComments.rate}), 0) FROM ${productComments} WHERE ${productComments.productId} = ${products.id}) DESC`;
+        return [
+          sql`(SELECT COALESCE(AVG(${productComments.rate}), 0) FROM ${productComments} WHERE ${productComments.productId} = ${products.id}) DESC`,
+          asc(products.id),
+        ];
       case 'newest':
       default:
-        return desc(products.createdAt);
+        return [desc(products.createdAt), asc(products.id)];
     }
   }
 
@@ -242,7 +243,7 @@ export class ProductsRepository {
       .from(products)
       .leftJoin(categories, eq(products.categoryId, categories.id))
       .where(whereClause)
-      .orderBy(orderByClause)
+      .orderBy(...orderByClause)
       .limit(limit)
       .offset(offset);
 
@@ -290,7 +291,10 @@ export class ProductsRepository {
     return updated ?? null;
   }
 
-  async searchWithComments(term: string): Promise<ProductWithComments[]> {
+  async searchWithComments(
+    term: string,
+    limit = 50,
+  ): Promise<ProductWithComments[]> {
     const pattern = `%${term}%`;
     const found = await this.db
       .select()
@@ -298,12 +302,14 @@ export class ProductsRepository {
       .where(
         or(
           ilike(products.title, pattern),
+          ilike(products.description, pattern),
           ilike(products.section, pattern),
           ilike(products.category, pattern),
           sql`array_to_string(${products.tags}, ' ') ILIKE ${pattern}`,
         ),
       )
-      .orderBy(desc(products.createdAt));
+      .orderBy(desc(products.createdAt), asc(products.id))
+      .limit(limit);
 
     return this.attachComments(found);
   }
@@ -317,6 +323,16 @@ export class ProductsRepository {
     return created;
   }
 
+  async findById(id: string): Promise<Product | null> {
+    const [product] = await this.db
+      .select()
+      .from(products)
+      .where(eq(products.id, id))
+      .limit(1);
+
+    return product ?? null;
+  }
+
   async existsById(id: string): Promise<boolean> {
     const [existing] = await this.db
       .select({ id: products.id })
@@ -327,23 +343,80 @@ export class ProductsRepository {
     return Boolean(existing);
   }
 
-  async update(id: string, data: UpdateProductData): Promise<Product> {
+  async update(id: string, data: UpdateProductData): Promise<Product | null> {
+    if (data.stockQuantity !== undefined) {
+      return this.db.transaction(async (tx) => {
+        const [locked] = await tx
+          .select({ id: products.id })
+          .from(products)
+          .where(eq(products.id, id))
+          .limit(1)
+          .for('update');
+
+        if (!locked) {
+          return null;
+        }
+
+        const [updated] = await tx
+          .update(products)
+          .set(data)
+          .where(eq(products.id, id))
+          .returning();
+
+        return updated ?? null;
+      });
+    }
+
     const [updated] = await this.db
       .update(products)
       .set(data)
       .where(eq(products.id, id))
       .returning();
 
-    return updated;
+    return updated ?? null;
   }
 
-  async deleteById(id: string): Promise<boolean> {
-    const [deleted] = await this.db
-      .delete(products)
-      .where(eq(products.id, id))
-      .returning({ id: products.id });
+  async deleteByIdSafely(
+    id: string,
+  ): Promise<'deleted' | 'not_found' | 'has_active_reservations'> {
+    return this.db.transaction(async (tx) => {
+      const [product] = await tx
+        .select({
+          id: products.id,
+          reservedQuantity: products.reservedQuantity,
+        })
+        .from(products)
+        .where(eq(products.id, id))
+        .limit(1)
+        .for('update');
 
-    return Boolean(deleted);
+      if (!product) {
+        return 'not_found';
+      }
+
+      if (product.reservedQuantity > 0) {
+        return 'has_active_reservations';
+      }
+
+      const [pendingOrderItem] = await tx
+        .select({ id: orderItems.id })
+        .from(orderItems)
+        .innerJoin(orders, eq(orderItems.orderId, orders.id))
+        .where(
+          and(
+            eq(orderItems.productId, id),
+            eq(orders.status, 'pending'),
+          ),
+        )
+        .limit(1);
+
+      if (pendingOrderItem) {
+        return 'has_active_reservations';
+      }
+
+      await tx.delete(products).where(eq(products.id, id));
+      return 'deleted';
+    });
   }
 
   async addCommentAndList(data: CreateCommentData): Promise<ProductComment[]> {
