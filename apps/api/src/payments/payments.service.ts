@@ -8,6 +8,8 @@ import {
 import type Stripe from 'stripe';
 import { MailService } from '../common/services/mail.service.js';
 import type { JwtUserPayload } from '../common/types/auth.types.js';
+import { CouponsService } from '../coupons/coupons.service.js';
+import { ShippingService } from '../shipping/shipping.service.js';
 import { UsersService } from '../users/users.service.js';
 import { CreateCheckoutDto, RefundOrderDto } from './dto/payments.dto.js';
 import { PaymentsRepository } from './payments.repository.js';
@@ -28,6 +30,8 @@ export class PaymentsService {
     private readonly paymentsRepository: PaymentsRepository,
     private readonly usersService: UsersService,
     private readonly mailService: MailService,
+    private readonly couponsService: CouponsService,
+    private readonly shippingService: ShippingService,
   ) {}
 
   calculateShippingCents(itemsSubtotalCents: number): number {
@@ -166,8 +170,45 @@ export class PaymentsService {
       (sum, item) => sum + Math.round(Number(item.price) * 100) * item.quantity,
       0,
     );
-    const shippingCents = this.calculateShippingCents(itemsSubtotalCents);
-    const totalCents = itemsSubtotalCents + shippingCents;
+
+    let shippingCents = this.calculateShippingCents(itemsSubtotalCents);
+    let shippingName = shippingCents === 0 ? 'Frete Grátis' : 'Frete Padrão';
+
+    const cep = dto.shipAddress?.cep ?? order.shipAddress?.cep;
+    if (dto.shippingOptionId && cep) {
+      const option = await this.shippingService.validateShippingOption(
+        cep,
+        dto.shippingOptionId,
+        items
+          .filter((i) => i.productId !== null)
+          .map((i) => ({ productId: i.productId!, quantity: i.quantity })),
+      );
+      shippingCents = option.priceCents;
+      shippingName = option.service;
+    }
+
+    let discountCents = 0;
+    let appliedCouponCode: string | undefined;
+    if (dto.couponCode) {
+      const validated = await this.couponsService.validateAndCalculateDiscount(
+        dto.couponCode,
+        itemsSubtotalCents,
+        now,
+        items
+          .filter((i) => i.productId !== null)
+          .map((i) => ({
+            productId: i.productId!,
+            subtotalCents: Math.round(Number(i.price) * 100) * i.quantity,
+          })),
+      );
+      discountCents = validated.discountCents;
+      appliedCouponCode = validated.coupon.code;
+    }
+
+    const totalCents = Math.max(
+      0,
+      itemsSubtotalCents - discountCents + shippingCents,
+    );
 
     const enableInstallments = dto.enableInstallments ?? true;
     const requestedMaxInstallments = Math.min(
@@ -196,7 +237,7 @@ export class PaymentsService {
       nowSeconds + STRIPE_MIN_CHECKOUT_EXPIRY_SECONDS + 30,
     );
 
-    const idempotencyKey = `checkout:${order.id}:${totalCents}:${shippingCents}:${shouldEnableInstallments ? effectiveMaxInstallments : 1}`;
+    const idempotencyKey = `checkout:${order.id}:${totalCents}:${shippingCents}:${appliedCouponCode ?? 'none'}:${shouldEnableInstallments ? effectiveMaxInstallments : 1}`;
 
     const session = await this.stripeService.createCheckoutSession(
       {
@@ -211,8 +252,7 @@ export class PaymentsService {
                 amount: shippingCents,
                 currency,
               },
-              display_name:
-                shippingCents === 0 ? 'Frete Grátis' : 'Frete Padrão',
+              display_name: shippingName,
             },
           },
         ],
@@ -237,6 +277,10 @@ export class PaymentsService {
           maxInstallments: String(
             shouldEnableInstallments ? effectiveMaxInstallments : 1,
           ),
+          ...(appliedCouponCode && {
+            couponCode: appliedCouponCode,
+            discountCents: String(discountCents),
+          }),
         },
         payment_intent_data: {
           metadata: {
@@ -400,6 +444,9 @@ export class PaymentsService {
     });
 
     if (result.confirmed && result.userId) {
+      if (session.metadata?.couponCode) {
+        await this.couponsService.incrementUsage(session.metadata.couponCode);
+      }
       await this.sendConfirmationEmailIfPossible(result.userId, orderId);
     }
   }
@@ -453,6 +500,9 @@ export class PaymentsService {
     });
 
     if (result.confirmed && result.userId) {
+      if (pi.metadata?.couponCode) {
+        await this.couponsService.incrementUsage(pi.metadata.couponCode);
+      }
       await this.sendConfirmationEmailIfPossible(result.userId, orderId);
     }
   }

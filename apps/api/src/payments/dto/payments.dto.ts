@@ -55,6 +55,22 @@ export class CreateCheckoutDto {
   @IsOptional()
   @IsUrl({ require_tld: false })
   cancelUrl?: string;
+
+  @ApiPropertyOptional({
+    example: 'EGAMES10',
+    description: 'Código de cupom de desconto a ser validado no servidor',
+  })
+  @IsOptional()
+  @IsString()
+  couponCode?: string;
+
+  @ApiPropertyOptional({
+    example: 'sedex',
+    description: 'ID da opção de frete retornada por POST /shipping/quote',
+  })
+  @IsOptional()
+  @IsString()
+  shippingOptionId?: string;
 }
 
 export class RefundOrderDto {

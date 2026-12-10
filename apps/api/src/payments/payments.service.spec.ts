@@ -6,6 +6,8 @@ import {
 import { Test, TestingModule } from '@nestjs/testing';
 import { MailService } from '../common/services/mail.service.js';
 import type { JwtUserPayload } from '../common/types/auth.types.js';
+import { CouponsService } from '../coupons/coupons.service.js';
+import { ShippingService } from '../shipping/shipping.service.js';
 import { UsersService } from '../users/users.service.js';
 import { PaymentsRepository } from './payments.repository.js';
 import { PaymentsService } from './payments.service.js';
@@ -17,6 +19,8 @@ describe('PaymentsService', () => {
   let paymentsRepositoryMock: Record<string, ReturnType<typeof vi.fn>>;
   let usersServiceMock: Record<string, ReturnType<typeof vi.fn>>;
   let mailServiceMock: Record<string, ReturnType<typeof vi.fn>>;
+  let couponsServiceMock: Record<string, ReturnType<typeof vi.fn>>;
+  let shippingServiceMock: Record<string, ReturnType<typeof vi.fn>>;
 
   const mockUser: JwtUserPayload = {
     id: 'user-1',
@@ -63,6 +67,15 @@ describe('PaymentsService', () => {
       sendOrderStatusEmail: vi.fn().mockResolvedValue(undefined),
     };
 
+    couponsServiceMock = {
+      validateAndCalculateDiscount: vi.fn(),
+      incrementUsage: vi.fn().mockResolvedValue(undefined),
+    };
+
+    shippingServiceMock = {
+      validateShippingOption: vi.fn(),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentsService,
@@ -70,6 +83,8 @@ describe('PaymentsService', () => {
         { provide: PaymentsRepository, useValue: paymentsRepositoryMock },
         { provide: UsersService, useValue: usersServiceMock },
         { provide: MailService, useValue: mailServiceMock },
+        { provide: CouponsService, useValue: couponsServiceMock },
+        { provide: ShippingService, useValue: shippingServiceMock },
       ],
     }).compile();
 
@@ -128,7 +143,7 @@ describe('PaymentsService', () => {
           card: { installments: { enabled: true } },
         },
       }),
-      expect.stringContaining('checkout:order-1:16990:1990:12'),
+      expect.stringContaining('checkout:order-1:16990:1990:none:12'),
     );
     expect(result).toMatchObject({
       checkoutUrl: 'https://checkout.stripe.com/pay/cs_test_123',
@@ -328,5 +343,87 @@ describe('PaymentsService', () => {
       status: 'partially_refunded',
       refundedAmount: '50.00',
     });
+  });
+
+  it('validates couponCode and shippingOptionId server-side when creating Checkout Session', async () => {
+    const reservedUntil = new Date(Date.now() + 25 * 60 * 1000);
+    paymentsRepositoryMock.getOrderWithItemsForUser.mockResolvedValue({
+      order: {
+        id: 'order-1',
+        userId: 'user-1',
+        status: 'pending',
+        reservedUntil,
+        shipAddress: { cep: '01310-100' },
+      },
+      items: [
+        {
+          id: 'item-1',
+          productId: 'prod-1',
+          title: 'Teclado',
+          price: '200.00',
+          quantity: 1,
+          images: [],
+          slug: 'teclado',
+        },
+      ],
+    });
+    shippingServiceMock.validateShippingOption.mockResolvedValue({
+      id: 'sedex',
+      name: 'SEDEX Expresso',
+      priceCents: 2990,
+      estimatedDays: 2,
+    });
+    couponsServiceMock.validateAndCalculateDiscount.mockResolvedValue({
+      coupon: { code: 'EGAMES10' },
+      discountCents: 2000,
+    });
+    stripeServiceMock.createCheckoutSession.mockResolvedValue({
+      id: 'cs_test_coupon',
+      url: 'https://checkout.stripe.com/pay/cs_test_coupon',
+      payment_intent: 'pi_coupon',
+    });
+    paymentsRepositoryMock.createPendingPayment.mockResolvedValue({ id: 'pay-2' });
+
+    const result = await service.createCheckoutSession(mockUser, 'order-1', {
+      couponCode: 'EGAMES10',
+      shippingOptionId: 'sedex',
+    });
+
+    expect(shippingServiceMock.validateShippingOption).toHaveBeenCalledWith(
+      '01310-100',
+      'sedex',
+      [{ productId: 'prod-1', quantity: 1 }],
+    );
+    expect(couponsServiceMock.validateAndCalculateDiscount).toHaveBeenCalled();
+    expect(result.shippingTax).toBe('29.90');
+    expect(result.total).toBe('209.90');
+  });
+
+  it('increments coupon usage on checkout.session.completed webhook when couponCode is in metadata', async () => {
+    stripeServiceMock.constructWebhookEvent.mockReturnValue({
+      id: 'evt_coupon_1',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_test_coupon',
+          payment_intent: 'pi_coupon',
+          amount_total: 20990,
+          metadata: { orderId: 'order-1', couponCode: 'EGAMES10' },
+        },
+      },
+    });
+    stripeServiceMock.retrievePaymentIntent.mockResolvedValue({
+      id: 'pi_coupon',
+      amount: 20990,
+      latest_charge: { id: 'ch_1', payment_method_details: { type: 'card' } },
+    });
+    paymentsRepositoryMock.markOrderPaidFromStripe.mockResolvedValue({
+      confirmed: true,
+      userId: 'user-1',
+    });
+
+    await service.handleStripeWebhook(Buffer.from('{}'), 'sig_ok');
+
+    expect(couponsServiceMock.incrementUsage).toHaveBeenCalledWith('EGAMES10');
   });
 });
