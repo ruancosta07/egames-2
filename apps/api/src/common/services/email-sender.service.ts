@@ -1,5 +1,5 @@
+import { SendEmailCommand, SESClient } from '@aws-sdk/client-ses';
 import { Injectable, Logger } from '@nestjs/common';
-import nodemailer from 'nodemailer';
 import { createElement } from 'react';
 import { render } from 'react-email';
 import {
@@ -21,24 +21,33 @@ import { WelcomeEmail } from '../../emails/welcome-email.js';
 @Injectable()
 export class EmailSenderService {
   private readonly logger = new Logger(EmailSenderService.name);
+  private sesClient: SESClient | null = null;
 
-  private createTransporter() {
-    const user = process.env.EMAIL_USER ?? 'ruancosta.ti0805@gmail.com';
-    const pass = process.env.EMAIL_KEY;
-
-    return nodemailer.createTransport({
-      host: 'smtp.gmail.com',
-      port: 465,
-      secure: true,
-      auth: { user, pass },
-    });
+  private isConfigured(): boolean {
+    return Boolean(
+      process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY,
+    );
   }
 
-  private getFromAddress() {
-    return {
-      name: 'Egames',
-      address: process.env.EMAIL_USER ?? 'ruancosta.ti0805@gmail.com',
-    };
+  private getSesClient(): SESClient {
+    if (!this.sesClient) {
+      this.sesClient = new SESClient({
+        region: process.env.AWS_REGION ?? 'us-east-1',
+        credentials: {
+          accessKeyId: process.env.AWS_ACCESS_KEY_ID!,
+          secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY!,
+        },
+      });
+    }
+    return this.sesClient;
+  }
+
+  private getFromAddress(): string {
+    const address =
+      process.env.EMAIL_FROM ??
+      process.env.EMAIL_USER ??
+      'no-reply@egames.example.com';
+    return `Egames <${address}>`;
   }
 
   private async sendRenderedEmail(
@@ -46,19 +55,31 @@ export class EmailSenderService {
     subject: string,
     element: React.ReactElement,
   ): Promise<void> {
+    if (!this.isConfigured()) {
+      this.logger.warn(
+        `Credenciais AWS SES não configuradas; envio do email (${subject}) ignorado.`,
+      );
+      return;
+    }
+
     const [html, text] = await Promise.all([
       render(element),
       render(element, { plainText: true }),
     ]);
 
-    const transporter = this.createTransporter();
-    await transporter.sendMail({
-      from: this.getFromAddress(),
-      to,
-      subject,
-      html,
-      text,
-    });
+    await this.getSesClient().send(
+      new SendEmailCommand({
+        Source: this.getFromAddress(),
+        Destination: { ToAddresses: [to] },
+        Message: {
+          Subject: { Data: subject, Charset: 'UTF-8' },
+          Body: {
+            Html: { Data: html, Charset: 'UTF-8' },
+            Text: { Data: text, Charset: 'UTF-8' },
+          },
+        },
+      }),
+    );
   }
 
   async sendPasswordResetCode(
@@ -66,13 +87,6 @@ export class EmailSenderService {
     code: string,
     name?: string,
   ): Promise<void> {
-    if (!process.env.EMAIL_KEY) {
-      this.logger.warn(
-        'EMAIL_KEY não configurada; envio do email de redefinição de senha ignorado.',
-      );
-      return;
-    }
-
     const element = createElement(PasswordResetEmail, {
       code,
       name,
@@ -95,13 +109,6 @@ export class EmailSenderService {
       expiresInMinutes?: number;
     },
   ): Promise<void> {
-    if (!process.env.EMAIL_KEY) {
-      this.logger.warn(
-        'EMAIL_KEY não configurada; envio do email de magic link ignorado.',
-      );
-      return;
-    }
-
     const expiresInMinutes = options.expiresInMinutes ?? 15;
     const subject =
       options.purpose === 'verify-account'
@@ -119,13 +126,6 @@ export class EmailSenderService {
   }
 
   async sendWelcomeEmail(email: string, name: string): Promise<void> {
-    if (!process.env.EMAIL_KEY) {
-      this.logger.warn(
-        'EMAIL_KEY não configurada; envio do email de boas-vindas ignorado.',
-      );
-      return;
-    }
-
     const element = createElement(WelcomeEmail, { name });
     await this.sendRenderedEmail(email, 'Bem-vindo à Egames!', element);
   }
@@ -134,13 +134,6 @@ export class EmailSenderService {
     email: string,
     props: OrderConfirmationEmailProps,
   ): Promise<void> {
-    if (!process.env.EMAIL_KEY) {
-      this.logger.warn(
-        'EMAIL_KEY não configurada; envio de confirmação de pedido ignorado.',
-      );
-      return;
-    }
-
     const element = createElement(OrderConfirmationEmail, props);
     await this.sendRenderedEmail(
       email,
@@ -153,13 +146,6 @@ export class EmailSenderService {
     email: string,
     props: OrderStatusEmailProps,
   ): Promise<void> {
-    if (!process.env.EMAIL_KEY) {
-      this.logger.warn(
-        `EMAIL_KEY não configurada; envio do email (${props.kind}) ignorado.`,
-      );
-      return;
-    }
-
     const subjectByKind: Record<OrderStatusEmailKind, string> = {
       payment_failed: `Pagamento não concluído - Pedido #${props.orderId.slice(0, 8)}`,
       refunded: `Reembolso processado - Pedido #${props.orderId.slice(0, 8)}`,
