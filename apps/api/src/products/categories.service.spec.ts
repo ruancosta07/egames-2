@@ -1,4 +1,8 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { CategoriesRepository } from './categories.repository.js';
 import { CategoriesService } from './categories.service.js';
@@ -78,5 +82,72 @@ describe('CategoriesService', () => {
     await expect(service.remove('missing-id')).rejects.toThrow(
       NotFoundException,
     );
+  });
+
+  it('filters activeOnly=true on public findBySlug', async () => {
+    repositoryMock.findBySlug.mockResolvedValue({
+      id: 'cat-1',
+      slug: 'perifericos',
+      isActive: true,
+    });
+
+    await service.findBySlug('perifericos');
+
+    expect(repositoryMock.findBySlug).toHaveBeenCalledWith('perifericos', {
+      activeOnly: true,
+    });
+  });
+
+  it('throws BadRequestException when parentId does not exist on create', async () => {
+    repositoryMock.findById.mockResolvedValueOnce(null);
+
+    await expect(
+      service.create({
+        name: 'Teclados',
+        parentId: '550e8400-e29b-41d4-a716-446655440099',
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('prevents self-reference and hierarchy cycles on update', async () => {
+    repositoryMock.findById.mockResolvedValueOnce({
+      id: 'cat-1',
+      name: 'Cat 1',
+      slug: 'cat-1',
+      parentId: null,
+    });
+
+    await expect(
+      service.update('cat-1', { parentId: 'cat-1' }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Cycle: cat-1 -> cat-2 -> cat-1
+    repositoryMock.findById
+      .mockResolvedValueOnce({
+        id: 'cat-1',
+        name: 'Cat 1',
+        slug: 'cat-1',
+        parentId: null,
+      })
+      .mockResolvedValueOnce({
+        id: 'cat-2',
+        name: 'Cat 2',
+        slug: 'cat-2',
+        parentId: 'cat-1',
+      });
+
+    await expect(
+      service.update('cat-1', { parentId: 'cat-2' }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('translates Postgres 23505 unique violation into ConflictException on create', async () => {
+    repositoryMock.create.mockRejectedValueOnce({
+      cause: { code: '23505' },
+    });
+
+    await expect(
+      service.create({ name: 'Periféricos' }),
+    ).rejects.toThrow(ConflictException);
   });
 });

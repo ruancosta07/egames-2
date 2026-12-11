@@ -42,11 +42,19 @@ export class CategoriesRepository {
     return category ?? null;
   }
 
-  async findBySlug(slug: string): Promise<Category | null> {
+  async findBySlug(
+    slug: string,
+    options?: { activeOnly?: boolean },
+  ): Promise<Category | null> {
+    const conditions = [eq(categories.slug, slug)];
+    if (options?.activeOnly) {
+      conditions.push(eq(categories.isActive, true));
+    }
+
     const [category] = await this.db
       .select()
       .from(categories)
-      .where(eq(categories.slug, slug))
+      .where(and(...conditions))
       .limit(1);
 
     return category ?? null;

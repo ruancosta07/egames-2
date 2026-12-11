@@ -1,4 +1,8 @@
-import { ValidationPipe, type INestApplication } from '@nestjs/common';
+import {
+  ConflictException,
+  ValidationPipe,
+  type INestApplication,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -33,6 +37,11 @@ describe('Products & Categories (E2E)', () => {
       message: 'Produto criado com sucesso',
       product: { id: productId, title: 'Headset Pro', categoryId },
     }),
+    update: vi.fn().mockResolvedValue({
+      message: 'Produto atualizado com sucesso',
+      product: { id: productId, title: 'Headset Pro', oldPrice: null },
+    }),
+    remove: vi.fn(),
   };
 
   const categoriesServiceMock = {
@@ -118,5 +127,84 @@ describe('Products & Categories (E2E)', () => {
       .send({ name: 'Logitech', type: 'brand' })
       .expect(201);
     expect(createRes.body.slug).toBe('logitech');
+  });
+
+  it('DELETE /products/:id returns 409 Conflict when product has active reservations', async () => {
+    productsServiceMock.remove.mockRejectedValueOnce(
+      new ConflictException(
+        'Não é possível excluir um produto com estoque reservado ou vinculado a pedidos pendentes',
+      ),
+    );
+
+    await request(app.getHttpServer())
+      .delete(`/products/${productId}`)
+      .expect(409);
+  });
+
+  it('GET /products parses inStock=1/0 and rejects invalid inStock values with 400', async () => {
+    await request(app.getHttpServer())
+      .get('/products?inStock=1')
+      .expect(200);
+    expect(productsServiceMock.findAll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ inStock: true }),
+    );
+
+    await request(app.getHttpServer())
+      .get('/products?inStock=0')
+      .expect(200);
+    expect(productsServiceMock.findAll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ inStock: false }),
+    );
+
+    await request(app.getHttpServer())
+      .get('/products?inStock=abc')
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .get('/products?inStock=yes')
+      .expect(400);
+  });
+
+  it('POST /products validates decimal price > 0 and string-only specifications', async () => {
+    await request(app.getHttpServer())
+      .post('/products')
+      .send({
+        title: 'Teclado',
+        description: 'Mecânico',
+        price: '0',
+        category: 'perifericos',
+        section: 'ofertas',
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/products')
+      .send({
+        title: 'Teclado',
+        description: 'Mecânico',
+        price: '199.90',
+        category: 'perifericos',
+        section: 'ofertas',
+        specifications: { switches: 123 },
+      })
+      .expect(400);
+  });
+
+  it('PATCH /products/:id allows clearing oldPrice explicitly to null', async () => {
+    await request(app.getHttpServer())
+      .patch(`/products/${productId}`)
+      .send({ oldPrice: null })
+      .expect(200);
+
+    expect(productsServiceMock.update).toHaveBeenCalledWith(
+      productId,
+      expect.objectContaining({ oldPrice: null }),
+    );
+  });
+
+  it('GET /categories rejects invalid type query parameter with 400', async () => {
+    await request(app.getHttpServer())
+      .get('/categories?type=invalid_type')
+      .expect(400);
   });
 });

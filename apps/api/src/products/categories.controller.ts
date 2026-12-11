@@ -20,8 +20,8 @@ import { AdminGuard } from '../common/guards/admin.guard.js';
 import { AuthGuard } from '../common/guards/auth.guard.js';
 import { CategoriesService } from './categories.service.js';
 import { CreateCategoryDto } from './dto/create-category.dto.js';
+import { ListCategoriesQueryDto } from './dto/list-categories-query.dto.js';
 import { UpdateCategoryDto } from './dto/update-category.dto.js';
-import type { CategoryType } from './products.schema.js';
 
 @ApiTags('Categories')
 @Controller('categories')
@@ -31,8 +31,8 @@ export class CategoriesController {
   @ApiOperation({ summary: 'Lista categorias e marcas ativas' })
   @ApiQuery({ name: 'type', required: false, enum: ['department', 'brand'] })
   @Get()
-  listPublic(@Query('type') type?: CategoryType) {
-    return this.categoriesService.listPublic(type);
+  listPublic(@Query() query: ListCategoriesQueryDto) {
+    return this.categoriesService.listPublic(query.type);
   }
 
   @ApiBearerAuth()
@@ -40,8 +40,8 @@ export class CategoriesController {
   @ApiQuery({ name: 'type', required: false, enum: ['department', 'brand'] })
   @UseGuards(AuthGuard, AdminGuard)
   @Get('admin')
-  listAdmin(@Query('type') type?: CategoryType) {
-    return this.categoriesService.listAdmin(type);
+  listAdmin(@Query() query: ListCategoriesQueryDto) {
+    return this.categoriesService.listAdmin(query.type);
   }
 
   @ApiOperation({ summary: 'Obtém categoria por slug' })
