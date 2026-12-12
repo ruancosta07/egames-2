@@ -7,6 +7,7 @@ import {
   stripeWebhookEvents,
 } from '../orders/orders.schema.js';
 import {
+  categories,
   productComments,
   products,
 } from '../products/products.schema.js';
@@ -36,6 +37,7 @@ export const relations = defineRelations(
     userLists,
     userListItems,
     products,
+    categories,
     productComments,
     orders,
     orderItems,
@@ -156,7 +158,17 @@ export const relations = defineRelations(
         optional: false,
       }),
     },
+    categories: {
+      products: r.many.products({
+        from: r.categories.id,
+        to: r.products.categoryId,
+      }),
+    },
     products: {
+      categoryEntity: r.one.categories({
+        from: r.products.categoryId,
+        to: r.categories.id,
+      }),
       comments: r.many.productComments({
         from: r.products.id,
         to: r.productComments.productId,

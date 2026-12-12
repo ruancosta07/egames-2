@@ -4,8 +4,10 @@ import {
   IsArray,
   IsInt,
   IsNotEmpty,
+  IsObject,
   IsOptional,
   IsString,
+  IsUUID,
   Min,
 } from 'class-validator';
 
@@ -41,6 +43,14 @@ export class CreateProductDto {
   @IsNotEmpty()
   category: string;
 
+  @ApiPropertyOptional({
+    example: '550e8400-e29b-41d4-a716-446655440000',
+    description: 'ID da categoria ou marca vinculada',
+  })
+  @IsOptional()
+  @IsUUID()
+  categoryId?: string;
+
   @ApiProperty({ example: 'ofertas' })
   @IsString()
   @IsNotEmpty()
@@ -66,4 +76,25 @@ export class CreateProductDto {
   @IsInt()
   @Min(0)
   stockQuantity?: number;
+
+  @ApiPropertyOptional({
+    example: { 'Taxa de atualização': '144Hz', Conexão: 'USB-C' },
+    description: 'Especificações técnicas estruturadas para exibição na PDP',
+  })
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === undefined || value === null || value === '') {
+      return undefined;
+    }
+    if (typeof value === 'string') {
+      try {
+        return JSON.parse(value) as Record<string, string>;
+      } catch {
+        return value;
+      }
+    }
+    return value;
+  })
+  @IsObject()
+  specifications?: Record<string, string>;
 }
