@@ -58,10 +58,19 @@ export class PaymentsRepository {
       return null;
     }
 
-    const items = await this.db
-      .select()
+    const rows = await this.db
+      .select({
+        item: orderItems,
+        categoryId: products.categoryId,
+      })
       .from(orderItems)
+      .leftJoin(products, eq(orderItems.productId, products.id))
       .where(eq(orderItems.orderId, orderId));
+
+    const items = rows.map((row) => ({
+      ...row.item,
+      categoryId: row.categoryId ?? null,
+    }));
 
     return { order, items };
   }

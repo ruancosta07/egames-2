@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
-import { desc, eq, sql } from 'drizzle-orm';
-import type { Database } from '../database/schema.js';
+import { desc, eq, inArray, sql } from 'drizzle-orm';
+import { type Database, products } from '../database/schema.js';
 import { coupons, type Coupon, type NewCoupon } from './coupons.schema.js';
 
 @Injectable()
@@ -66,5 +66,20 @@ export class CouponsRepository {
         updatedAt: new Date(),
       })
       .where(eq(coupons.code, code));
+  }
+
+  async findProductsForValidation(productIds: string[]) {
+    if (productIds.length === 0) {
+      return [];
+    }
+
+    return this.db
+      .select({
+        id: products.id,
+        price: products.price,
+        categoryId: products.categoryId,
+      })
+      .from(products)
+      .where(inArray(products.id, productIds));
   }
 }

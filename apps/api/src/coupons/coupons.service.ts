@@ -8,6 +8,7 @@ import { CouponsRepository } from './coupons.repository.js';
 import type { Coupon } from './coupons.schema.js';
 import type { CreateCouponDto } from './dto/create-coupon.dto.js';
 import type { UpdateCouponDto } from './dto/update-coupon.dto.js';
+import type { ValidateCouponDto } from './dto/validate-coupon.dto.js';
 
 @Injectable()
 export class CouponsService {
@@ -185,5 +186,50 @@ export class CouponsService {
 
   async incrementUsage(code: string): Promise<void> {
     await this.couponsRepository.incrementUsage(code.trim().toUpperCase());
+  }
+
+  async validateForCheckout(dto: ValidateCouponDto) {
+    const productIds = [...new Set(dto.items.map((item) => item.productId))];
+    const dbProducts =
+      await this.couponsRepository.findProductsForValidation(productIds);
+    const productMap = new Map(dbProducts.map((p) => [p.id, p]));
+
+    const itemsWithPrices = dto.items.map((item) => {
+      const product = productMap.get(item.productId);
+      if (!product) {
+        throw new BadRequestException(
+          `Produto ${item.productId} não encontrado para validação do cupom`,
+        );
+      }
+
+      const unitPriceCents = Math.round(Number(product.price) * 100);
+      return {
+        productId: product.id,
+        categoryId: product.categoryId,
+        subtotalCents: unitPriceCents * item.quantity,
+      };
+    });
+
+    const subtotalCents = itemsWithPrices.reduce(
+      (sum, item) => sum + item.subtotalCents,
+      0,
+    );
+
+    const { coupon, discountCents } = await this.validateAndCalculateDiscount(
+      dto.code,
+      subtotalCents,
+      new Date(),
+      itemsWithPrices,
+    );
+
+    return {
+      valid: true,
+      code: coupon.code,
+      discountType: coupon.discountType,
+      discountValue: coupon.discountValue,
+      subtotalCents,
+      discountCents,
+      finalSubtotalCents: Math.max(0, subtotalCents - discountCents),
+    };
   }
 }

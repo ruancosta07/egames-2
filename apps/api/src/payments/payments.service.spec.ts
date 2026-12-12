@@ -34,6 +34,7 @@ describe('PaymentsService', () => {
       getCurrency: vi.fn().mockReturnValue('brl'),
       createCustomer: vi.fn().mockResolvedValue({ id: 'cus_123' }),
       createCheckoutSession: vi.fn(),
+      createCoupon: vi.fn().mockResolvedValue({ id: 'stripe_coupon_1' }),
       retrievePaymentIntent: vi.fn(),
       createRefund: vi.fn(),
       constructWebhookEvent: vi.fn(),
@@ -359,6 +360,7 @@ describe('PaymentsService', () => {
         {
           id: 'item-1',
           productId: 'prod-1',
+          categoryId: 'cat-1',
           title: 'Teclado',
           price: '200.00',
           quantity: 1,
@@ -394,7 +396,27 @@ describe('PaymentsService', () => {
       'sedex',
       [{ productId: 'prod-1', quantity: 1 }],
     );
-    expect(couponsServiceMock.validateAndCalculateDiscount).toHaveBeenCalled();
+    expect(couponsServiceMock.validateAndCalculateDiscount).toHaveBeenCalledWith(
+      'EGAMES10',
+      20000,
+      expect.any(Date),
+      [{ productId: 'prod-1', categoryId: 'cat-1', subtotalCents: 20000 }],
+    );
+    expect(stripeServiceMock.createCoupon).toHaveBeenCalledWith(
+      {
+        amount_off: 2000,
+        currency: 'brl',
+        duration: 'once',
+        name: 'EGAMES10',
+      },
+      'coupon:order-1:EGAMES10:2000',
+    );
+    expect(stripeServiceMock.createCheckoutSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        discounts: [{ coupon: 'stripe_coupon_1' }],
+      }),
+      expect.any(String),
+    );
     expect(result.shippingTax).toBe('29.90');
     expect(result.total).toBe('209.90');
   });
