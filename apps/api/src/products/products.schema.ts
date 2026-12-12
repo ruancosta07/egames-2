@@ -50,6 +50,10 @@ export const products = pgTable(
     views: integer().notNull().default(0),
     stockQuantity: integer('stock_quantity').notNull().default(0),
     reservedQuantity: integer('reserved_quantity').notNull().default(0),
+    weightGrams: integer('weight_grams').notNull().default(300),
+    heightCm: integer('height_cm').notNull().default(10),
+    widthCm: integer('width_cm').notNull().default(15),
+    lengthCm: integer('length_cm').notNull().default(20),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at')
       .defaultNow()

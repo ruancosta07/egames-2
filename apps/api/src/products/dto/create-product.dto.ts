@@ -77,6 +77,42 @@ export class CreateProductDto {
   @Min(0)
   stockQuantity?: number;
 
+  @ApiPropertyOptional({ example: 450, description: 'Peso em gramas' })
+  @IsOptional()
+  @Transform(({ value }) =>
+    value === undefined || value === '' ? undefined : Number(value),
+  )
+  @IsInt()
+  @Min(1)
+  weightGrams?: number;
+
+  @ApiPropertyOptional({ example: 12, description: 'Altura em cm' })
+  @IsOptional()
+  @Transform(({ value }) =>
+    value === undefined || value === '' ? undefined : Number(value),
+  )
+  @IsInt()
+  @Min(1)
+  heightCm?: number;
+
+  @ApiPropertyOptional({ example: 20, description: 'Largura em cm' })
+  @IsOptional()
+  @Transform(({ value }) =>
+    value === undefined || value === '' ? undefined : Number(value),
+  )
+  @IsInt()
+  @Min(1)
+  widthCm?: number;
+
+  @ApiPropertyOptional({ example: 25, description: 'Comprimento em cm' })
+  @IsOptional()
+  @Transform(({ value }) =>
+    value === undefined || value === '' ? undefined : Number(value),
+  )
+  @IsInt()
+  @Min(1)
+  lengthCm?: number;
+
   @ApiPropertyOptional({
     example: { 'Taxa de atualização': '144Hz', Conexão: 'USB-C' },
     description: 'Especificações técnicas estruturadas para exibição na PDP',
