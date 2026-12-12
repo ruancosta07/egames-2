@@ -9,13 +9,15 @@ import type Stripe from 'stripe';
 import { MailService } from '../common/services/mail.service.js';
 import type { JwtUserPayload } from '../common/types/auth.types.js';
 import { CouponsService } from '../coupons/coupons.service.js';
-import { ShippingService } from '../shipping/shipping.service.js';
+import {
+  FREE_SHIPPING_THRESHOLD_CENTS,
+  ShippingService,
+} from '../shipping/shipping.service.js';
 import { UsersService } from '../users/users.service.js';
 import { CreateCheckoutDto, RefundOrderDto } from './dto/payments.dto.js';
 import { PaymentsRepository } from './payments.repository.js';
 import { StripeService } from './stripe.service.js';
 
-const FREE_SHIPPING_THRESHOLD_CENTS = 29_900; // R$ 299,00
 const STANDARD_SHIPPING_CENTS = 1_990; // R$ 19,90
 const MIN_INSTALLMENT_CENTS = 1_000; // R$ 10,00
 const MAX_ALLOWED_INSTALLMENTS = 12;

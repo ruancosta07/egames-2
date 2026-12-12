@@ -96,6 +96,10 @@ export class ProductsService {
       specifications: dto.specifications ?? null,
       images,
       stockQuantity: dto.stockQuantity ?? 0,
+      ...(dto.weightGrams !== undefined && { weightGrams: dto.weightGrams }),
+      ...(dto.heightCm !== undefined && { heightCm: dto.heightCm }),
+      ...(dto.widthCm !== undefined && { widthCm: dto.widthCm }),
+      ...(dto.lengthCm !== undefined && { lengthCm: dto.lengthCm }),
       slug: slugify(dto.title),
     });
 
@@ -130,6 +134,10 @@ export class ProductsService {
       ...(dto.stockQuantity !== undefined && {
         stockQuantity: dto.stockQuantity,
       }),
+      ...(dto.weightGrams !== undefined && { weightGrams: dto.weightGrams }),
+      ...(dto.heightCm !== undefined && { heightCm: dto.heightCm }),
+      ...(dto.widthCm !== undefined && { widthCm: dto.widthCm }),
+      ...(dto.lengthCm !== undefined && { lengthCm: dto.lengthCm }),
     });
 
     return {

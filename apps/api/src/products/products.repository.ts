@@ -64,6 +64,10 @@ export interface CreateProductData {
   specifications?: Record<string, string> | null;
   images: string[];
   stockQuantity: number;
+  weightGrams?: number;
+  heightCm?: number;
+  widthCm?: number;
+  lengthCm?: number;
   slug: string;
 }
 
@@ -80,6 +84,10 @@ export interface UpdateProductData {
   specifications?: Record<string, string> | null;
   images?: string[];
   stockQuantity?: number;
+  weightGrams?: number;
+  heightCm?: number;
+  widthCm?: number;
+  lengthCm?: number;
 }
 
 export interface CreateCommentData {
