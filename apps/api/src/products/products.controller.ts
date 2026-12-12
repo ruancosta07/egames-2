@@ -29,6 +29,7 @@ import type {
 } from '../common/types/auth.types.js';
 import { CreateCommentDto } from './dto/create-comment.dto.js';
 import { CreateProductDto } from './dto/create-product.dto.js';
+import { ListProductsQueryDto } from './dto/list-products-query.dto.js';
 import { UpdateProductDto } from './dto/update-product.dto.js';
 import { ProductsService } from './products.service.js';
 
@@ -37,10 +38,12 @@ import { ProductsService } from './products.service.js';
 export class ProductsController {
   constructor(private readonly productsService: ProductsService) {}
 
-  @ApiOperation({ summary: 'Lista todos os produtos' })
+  @ApiOperation({
+    summary: 'Lista produtos com paginação, filtros e ordenação',
+  })
   @Get()
-  findAll() {
-    return this.productsService.findAll();
+  findAll(@Query() query: ListProductsQueryDto) {
+    return this.productsService.findAll(query);
   }
 
   @ApiOperation({ summary: 'Busca produtos por termo' })

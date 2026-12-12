@@ -1,7 +1,9 @@
 import { sql } from 'drizzle-orm';
 import {
+  boolean,
   check,
   integer,
+  jsonb,
   numeric,
   pgTable,
   text,
@@ -9,6 +11,24 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import { users } from '../users/users.schema.js';
+
+export type CategoryType = 'department' | 'brand';
+
+export const categories = pgTable('categories', {
+  id: uuid().defaultRandom().primaryKey(),
+  name: text().notNull(),
+  slug: text().notNull().unique(),
+  description: text(),
+  type: text().$type<CategoryType>().notNull().default('department'),
+  imageUrl: text('image_url'),
+  parentId: uuid('parent_id'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at')
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});
 
 export const products = pgTable(
   'products',
@@ -21,8 +41,12 @@ export const products = pgTable(
     oldPrice: numeric('old_price', { precision: 10, scale: 2 }),
     slug: text().notNull(),
     category: text().notNull(),
+    categoryId: uuid('category_id').references(() => categories.id, {
+      onDelete: 'set null',
+    }),
     section: text().notNull(),
     tags: text().array().notNull().default([]),
+    specifications: jsonb('specifications').$type<Record<string, string>>(),
     views: integer().notNull().default(0),
     stockQuantity: integer('stock_quantity').notNull().default(0),
     reservedQuantity: integer('reserved_quantity').notNull().default(0),
@@ -57,6 +81,8 @@ export const productComments = pgTable('product_comments', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export type Category = typeof categories.$inferSelect;
+export type NewCategory = typeof categories.$inferInsert;
 export type Product = typeof products.$inferSelect;
 export type NewProduct = typeof products.$inferInsert;
 export type ProductComment = typeof productComments.$inferSelect;

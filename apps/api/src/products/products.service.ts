@@ -8,13 +8,15 @@ import type { UploadedFile } from '../common/types/auth.types.js';
 import { slugify } from '../common/utils/slug.util.js';
 import { CreateCommentDto } from './dto/create-comment.dto.js';
 import { CreateProductDto } from './dto/create-product.dto.js';
+import { ListProductsQueryDto } from './dto/list-products-query.dto.js';
 import { UpdateProductDto } from './dto/update-product.dto.js';
 import {
+  type PaginatedProductsResult,
   ProductsRepository,
   type ProductWithComments,
 } from './products.repository.js';
 
-export type { ProductWithComments };
+export type { PaginatedProductsResult, ProductWithComments };
 
 @Injectable()
 export class ProductsService {
@@ -23,8 +25,20 @@ export class ProductsService {
     private readonly storageService: StorageService,
   ) {}
 
-  async findAll(): Promise<ProductWithComments[]> {
-    return this.productsRepository.findAllWithComments();
+  async findAll(
+    query: ListProductsQueryDto = {},
+  ): Promise<PaginatedProductsResult> {
+    if (
+      query.minPrice !== undefined &&
+      query.maxPrice !== undefined &&
+      query.minPrice > query.maxPrice
+    ) {
+      throw new BadRequestException(
+        'minPrice não pode ser maior que maxPrice',
+      );
+    }
+
+    return this.productsRepository.findAllPaginated(query);
   }
 
   async findOneByIdAndSlug(
@@ -76,8 +90,10 @@ export class ProductsService {
       price: dto.price,
       oldPrice: dto.oldPrice ?? null,
       category: dto.category,
+      categoryId: dto.categoryId ?? null,
       section: dto.section,
       tags: dto.tags ?? [],
+      specifications: dto.specifications ?? null,
       images,
       stockQuantity: dto.stockQuantity ?? 0,
       slug: slugify(dto.title),
@@ -104,8 +120,12 @@ export class ProductsService {
       ...(dto.price !== undefined && { price: dto.price }),
       ...(dto.oldPrice !== undefined && { oldPrice: dto.oldPrice }),
       ...(dto.category !== undefined && { category: dto.category }),
+      ...(dto.categoryId !== undefined && { categoryId: dto.categoryId }),
       ...(dto.section !== undefined && { section: dto.section }),
       ...(dto.tags !== undefined && { tags: dto.tags }),
+      ...(dto.specifications !== undefined && {
+        specifications: dto.specifications,
+      }),
       ...(dto.images !== undefined && { images: dto.images }),
       ...(dto.stockQuantity !== undefined && {
         stockQuantity: dto.stockQuantity,
