@@ -52,6 +52,16 @@ export class StripeService {
     );
   }
 
+  async createCoupon(
+    params: Stripe.CouponCreateParams,
+    idempotencyKey?: string,
+  ): Promise<Stripe.Coupon> {
+    return this.getClient().coupons.create(
+      params,
+      idempotencyKey ? { idempotencyKey } : undefined,
+    );
+  }
+
   async retrievePaymentIntent(
     paymentIntentId: string,
   ): Promise<Stripe.PaymentIntent> {

@@ -198,11 +198,29 @@ export class PaymentsService {
           .filter((i) => i.productId !== null)
           .map((i) => ({
             productId: i.productId!,
+            categoryId:
+              'categoryId' in i
+                ? ((i as { categoryId?: string | null }).categoryId ?? null)
+                : null,
             subtotalCents: Math.round(Number(i.price) * 100) * i.quantity,
           })),
       );
       discountCents = validated.discountCents;
       appliedCouponCode = validated.coupon.code;
+    }
+
+    let stripeCouponId: string | undefined;
+    if (discountCents > 0 && appliedCouponCode) {
+      const stripeCoupon = await this.stripeService.createCoupon(
+        {
+          amount_off: discountCents,
+          currency,
+          duration: 'once',
+          name: appliedCouponCode,
+        },
+        `coupon:${order.id}:${appliedCouponCode}:${discountCents}`,
+      );
+      stripeCouponId = stripeCoupon.id;
     }
 
     const totalCents = Math.max(
@@ -244,6 +262,9 @@ export class PaymentsService {
         mode: 'payment',
         customer: customerId,
         line_items: lineItems,
+        ...(stripeCouponId && {
+          discounts: [{ coupon: stripeCouponId }],
+        }),
         shipping_options: [
           {
             shipping_rate_data: {
@@ -286,6 +307,7 @@ export class PaymentsService {
           metadata: {
             orderId: order.id,
             userId: user.id,
+            ...(appliedCouponCode && { couponCode: appliedCouponCode }),
           },
         },
       },

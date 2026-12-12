@@ -12,6 +12,7 @@ describe('CouponsService', () => {
       update: vi.fn(),
       delete: vi.fn(),
       incrementUsage: vi.fn(),
+      findProductsForValidation: vi.fn(),
     };
     const service = new CouponsService(repo as never);
     return { repo, service };
@@ -122,5 +123,41 @@ describe('CouponsService', () => {
         { productId: 'prod-mouse', subtotalCents: 10000 },
       ]),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('validates coupon for checkout items using categoryId from database', async () => {
+    const { repo, service } = createMocks();
+    repo.findProductsForValidation.mockResolvedValue([
+      { id: 'prod-1', price: '150.00', categoryId: 'cat-perifericos' },
+    ]);
+    repo.findByCode.mockResolvedValue({
+      id: 'c-3',
+      code: 'CAT10',
+      discountType: 'percentage',
+      discountValue: '10.00',
+      minOrderAmount: null,
+      maxUses: null,
+      usedCount: 0,
+      startsAt: null,
+      expiresAt: null,
+      applicableProductIds: null,
+      applicableCategoryIds: ['cat-perifericos'],
+      isActive: true,
+    });
+
+    const result = await service.validateForCheckout({
+      code: 'cat10',
+      items: [{ productId: 'prod-1', quantity: 2 }],
+    });
+
+    expect(result).toEqual({
+      valid: true,
+      code: 'CAT10',
+      discountType: 'percentage',
+      discountValue: '10.00',
+      subtotalCents: 30000,
+      discountCents: 3000,
+      finalSubtotalCents: 27000,
+    });
   });
 });

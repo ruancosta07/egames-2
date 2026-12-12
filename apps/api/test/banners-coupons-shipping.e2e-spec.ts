@@ -57,6 +57,15 @@ describe('Banners, Coupons & Shipping (E2E)', () => {
       isActive: false,
     }),
     remove: vi.fn().mockResolvedValue({ deleted: true }),
+    validateForCheckout: vi.fn().mockResolvedValue({
+      valid: true,
+      code: 'EGAMES10',
+      discountType: 'percentage',
+      discountValue: '10.00',
+      subtotalCents: 20000,
+      discountCents: 2000,
+      finalSubtotalCents: 18000,
+    }),
   };
 
   const shippingServiceMock = {
@@ -162,5 +171,22 @@ describe('Banners, Coupons & Shipping (E2E)', () => {
     expect(res.body.cep).toBe('01310-100');
     expect(res.body.options).toHaveLength(1);
     expect(res.body.options[0].id).toBe('sedex');
+  });
+
+  it('POST /coupons/validate validates coupon for authenticated client', async () => {
+    const res = await request(app.getHttpServer())
+      .post('/coupons/validate')
+      .send({
+        code: 'EGAMES10',
+        items: [{ productId, quantity: 2 }],
+      })
+      .expect(200);
+
+    expect(res.body.valid).toBe(true);
+    expect(res.body.discountCents).toBe(2000);
+    expect(couponsServiceMock.validateForCheckout).toHaveBeenCalledWith({
+      code: 'EGAMES10',
+      items: [{ productId, quantity: 2 }],
+    });
   });
 });
