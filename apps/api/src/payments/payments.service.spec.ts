@@ -144,7 +144,7 @@ describe('PaymentsService', () => {
           card: { installments: { enabled: true } },
         },
       }),
-      expect.stringContaining('checkout:order-1:16990:1990:none:12'),
+      expect.stringContaining('checkout:order-1:card:16990:1990:none:12'),
     );
     expect(result).toMatchObject({
       checkoutUrl: 'https://checkout.stripe.com/pay/cs_test_123',
@@ -409,7 +409,7 @@ describe('PaymentsService', () => {
         duration: 'once',
         name: 'EGAMES10',
       },
-      'coupon:order-1:EGAMES10:2000',
+      'coupon:order-1:EGAMES10:card:2000',
     );
     expect(stripeServiceMock.createCheckoutSession).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -447,5 +447,167 @@ describe('PaymentsService', () => {
     await service.handleStripeWebhook(Buffer.from('{}'), 'sig_ok');
 
     expect(couponsServiceMock.incrementUsage).toHaveBeenCalledWith('EGAMES10');
+  });
+
+  it('applies 5% PIX discount, disables installments and configures pix options', async () => {
+    const reservedUntil = new Date(Date.now() + 25 * 60 * 1000);
+    paymentsRepositoryMock.getOrderWithItemsForUser.mockResolvedValue({
+      order: {
+        id: 'order-pix',
+        userId: 'user-1',
+        status: 'pending',
+        reservedUntil,
+      },
+      items: [
+        {
+          id: 'item-1',
+          productId: 'prod-1',
+          categoryId: null,
+          title: 'Mouse',
+          price: '100.00',
+          quantity: 1,
+          images: [],
+          slug: 'mouse',
+        },
+      ],
+    });
+    stripeServiceMock.createCheckoutSession.mockResolvedValue({
+      id: 'cs_pix',
+      url: 'https://checkout.stripe.com/pay/cs_pix',
+      payment_intent: 'pi_pix',
+    });
+    paymentsRepositoryMock.createPendingPayment.mockResolvedValue({ id: 'pay-pix' });
+
+    const result = await service.createCheckoutSession(mockUser, 'order-pix', {
+      paymentMethod: 'pix',
+    });
+
+    expect(stripeServiceMock.createCoupon).toHaveBeenCalledWith(
+      expect.objectContaining({ amount_off: 500, currency: 'brl' }),
+      expect.any(String),
+    );
+    expect(stripeServiceMock.createCheckoutSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payment_method_types: ['pix'],
+        payment_method_options: { pix: { expires_after_seconds: 1800 } },
+        discounts: [{ coupon: 'stripe_coupon_1' }],
+      }),
+      expect.any(String),
+    );
+    expect(result.pixDiscount).toBe('5.00');
+    expect(result.installmentsEnabled).toBe(false);
+    // 100.00 - 5.00 (PIX) + 19.90 (shipping) = 114.90
+    expect(result.total).toBe('114.90');
+  });
+
+  it('configures boleto payment method options when paymentMethod is boleto', async () => {
+    const reservedUntil = new Date(Date.now() + 25 * 60 * 1000);
+    paymentsRepositoryMock.getOrderWithItemsForUser.mockResolvedValue({
+      order: {
+        id: 'order-boleto',
+        userId: 'user-1',
+        status: 'pending',
+        reservedUntil,
+      },
+      items: [
+        {
+          id: 'item-1',
+          productId: 'prod-1',
+          categoryId: null,
+          title: 'Monitor',
+          price: '500.00',
+          quantity: 1,
+          images: [],
+          slug: 'monitor',
+        },
+      ],
+    });
+    stripeServiceMock.createCheckoutSession.mockResolvedValue({
+      id: 'cs_boleto',
+      url: 'https://checkout.stripe.com/pay/cs_boleto',
+      payment_intent: 'pi_boleto',
+    });
+    paymentsRepositoryMock.createPendingPayment.mockResolvedValue({
+      id: 'pay-boleto',
+    });
+
+    const result = await service.createCheckoutSession(
+      mockUser,
+      'order-boleto',
+      { paymentMethod: 'boleto' },
+    );
+
+    expect(stripeServiceMock.createCheckoutSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payment_method_types: ['boleto'],
+        payment_method_options: { boleto: { expires_after_days: 3 } },
+      }),
+      expect.any(String),
+    );
+    expect(result.paymentMethod).toBe('boleto');
+    expect(result.installmentsEnabled).toBe(false);
+  });
+
+  it('handles async payment webhooks (waits when unpaid, confirms on async_payment_succeeded, fails on async_payment_failed)', async () => {
+    stripeServiceMock.constructWebhookEvent.mockReturnValueOnce({
+      id: 'evt_unpaid',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_boleto',
+          payment_status: 'unpaid',
+          metadata: { orderId: 'order-boleto', userId: 'user-1' },
+        },
+      },
+    });
+
+    await service.handleStripeWebhook(Buffer.from('{}'), 'sig_ok');
+    expect(paymentsRepositoryMock.markOrderPaidFromStripe).not.toHaveBeenCalled();
+
+    stripeServiceMock.constructWebhookEvent.mockReturnValueOnce({
+      id: 'evt_async_ok',
+      type: 'checkout.session.async_payment_succeeded',
+      data: {
+        object: {
+          id: 'cs_boleto',
+          payment_status: 'paid',
+          payment_intent: 'pi_boleto',
+          amount_total: 50000,
+          metadata: { orderId: 'order-boleto', userId: 'user-1' },
+        },
+      },
+    });
+    stripeServiceMock.retrievePaymentIntent.mockResolvedValueOnce({
+      id: 'pi_boleto',
+      amount: 50000,
+      latest_charge: { id: 'ch_b', payment_method_details: { type: 'boleto' } },
+    });
+    paymentsRepositoryMock.markOrderPaidFromStripe.mockResolvedValueOnce({
+      confirmed: true,
+      userId: 'user-1',
+    });
+
+    await service.handleStripeWebhook(Buffer.from('{}'), 'sig_ok');
+    expect(paymentsRepositoryMock.markOrderPaidFromStripe).toHaveBeenCalledTimes(1);
+
+    stripeServiceMock.constructWebhookEvent.mockReturnValueOnce({
+      id: 'evt_async_fail',
+      type: 'checkout.session.async_payment_failed',
+      data: {
+        object: {
+          id: 'cs_boleto_fail',
+          metadata: { orderId: 'order-boleto-2', userId: 'user-1' },
+        },
+      },
+    });
+
+    await service.handleStripeWebhook(Buffer.from('{}'), 'sig_ok');
+    expect(
+      paymentsRepositoryMock.markOrderPaymentFailedOrExpired,
+    ).toHaveBeenCalledWith({
+      orderId: 'order-boleto-2',
+      stripeCheckoutSessionId: 'cs_boleto_fail',
+      reason: 'Pagamento assíncrono (PIX/Boleto) falhou ou expirou',
+    });
   });
 });

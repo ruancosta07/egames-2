@@ -22,6 +22,7 @@ const STANDARD_SHIPPING_CENTS = 1_990; // R$ 19,90
 const MIN_INSTALLMENT_CENTS = 1_000; // R$ 10,00
 const MAX_ALLOWED_INSTALLMENTS = 12;
 const STRIPE_MIN_CHECKOUT_EXPIRY_SECONDS = 30 * 60;
+const PIX_DISCOUNT_PERCENTAGE = Number(process.env.PIX_DISCOUNT_PERCENTAGE ?? 5);
 
 @Injectable()
 export class PaymentsService {
@@ -189,7 +190,7 @@ export class PaymentsService {
       shippingName = option.service;
     }
 
-    let discountCents = 0;
+    let couponDiscountCents = 0;
     let appliedCouponCode: string | undefined;
     if (dto.couponCode) {
       const validated = await this.couponsService.validateAndCalculateDiscount(
@@ -207,30 +208,56 @@ export class PaymentsService {
             subtotalCents: Math.round(Number(i.price) * 100) * i.quantity,
           })),
       );
-      discountCents = validated.discountCents;
+      couponDiscountCents = validated.discountCents;
       appliedCouponCode = validated.coupon.code;
     }
 
+    const paymentMethod = dto.paymentMethod ?? 'card';
+    if ((paymentMethod === 'pix' || paymentMethod === 'boleto') && currency !== 'brl') {
+      throw new BadRequestException(
+        'PIX e Boleto estão disponíveis apenas para pagamentos em BRL',
+      );
+    }
+
+    const subtotalAfterCouponCents = Math.max(
+      0,
+      itemsSubtotalCents - couponDiscountCents,
+    );
+    const pixDiscountCents =
+      paymentMethod === 'pix' && PIX_DISCOUNT_PERCENTAGE > 0
+        ? Math.round((subtotalAfterCouponCents * PIX_DISCOUNT_PERCENTAGE) / 100)
+        : 0;
+
+    const totalDiscountCents = couponDiscountCents + pixDiscountCents;
+
     let stripeCouponId: string | undefined;
-    if (discountCents > 0 && appliedCouponCode) {
+    if (totalDiscountCents > 0) {
+      const discountLabel = [
+        appliedCouponCode,
+        pixDiscountCents > 0 ? `PIX ${PIX_DISCOUNT_PERCENTAGE}% OFF` : undefined,
+      ]
+        .filter(Boolean)
+        .join(' + ');
+
       const stripeCoupon = await this.stripeService.createCoupon(
         {
-          amount_off: discountCents,
+          amount_off: totalDiscountCents,
           currency,
           duration: 'once',
-          name: appliedCouponCode,
+          name: discountLabel || 'Desconto',
         },
-        `coupon:${order.id}:${appliedCouponCode}:${discountCents}`,
+        `coupon:${order.id}:${appliedCouponCode ?? 'none'}:${paymentMethod}:${totalDiscountCents}`,
       );
       stripeCouponId = stripeCoupon.id;
     }
 
     const totalCents = Math.max(
       0,
-      itemsSubtotalCents - discountCents + shippingCents,
+      itemsSubtotalCents - totalDiscountCents + shippingCents,
     );
 
-    const enableInstallments = dto.enableInstallments ?? true;
+    const enableInstallments =
+      paymentMethod === 'card' && (dto.enableInstallments ?? true);
     const requestedMaxInstallments = Math.min(
       dto.maxInstallments ?? MAX_ALLOWED_INSTALLMENTS,
       MAX_ALLOWED_INSTALLMENTS,
@@ -247,6 +274,47 @@ export class PaymentsService {
       currency === 'brl' &&
       effectiveMaxInstallments >= 2;
 
+    const configuredMethods = (process.env.STRIPE_ENABLED_PAYMENT_METHODS ?? '')
+      .split(',')
+      .map((m) => m.trim())
+      .filter(
+        (m): m is 'card' | 'pix' | 'boleto' =>
+          m === 'card' || m === 'pix' || m === 'boleto',
+      );
+
+    const paymentMethodTypes: Array<'card' | 'pix' | 'boleto'> | undefined =
+      dto.paymentMethod
+        ? [dto.paymentMethod]
+        : configuredMethods.length > 0
+          ? configuredMethods
+          : undefined;
+
+    const paymentMethodOptions: Stripe.Checkout.SessionCreateParams.PaymentMethodOptions =
+      {};
+    if (shouldEnableInstallments) {
+      paymentMethodOptions.card = {
+        installments: { enabled: true },
+      };
+    }
+    if (
+      paymentMethod === 'pix' ||
+      paymentMethodTypes?.includes('pix')
+    ) {
+      paymentMethodOptions.pix = {
+        expires_after_seconds: 1800,
+      };
+    }
+    if (
+      paymentMethod === 'boleto' ||
+      paymentMethodTypes?.includes('boleto')
+    ) {
+      paymentMethodOptions.boleto = {
+        expires_after_days: 3,
+      };
+    }
+    const hasPaymentMethodOptions =
+      Object.keys(paymentMethodOptions).length > 0;
+
     const nowSeconds = Math.floor(now.getTime() / 1000);
     const reservedSeconds = order.reservedUntil
       ? Math.floor(order.reservedUntil.getTime() / 1000)
@@ -257,12 +325,15 @@ export class PaymentsService {
       nowSeconds + STRIPE_MIN_CHECKOUT_EXPIRY_SECONDS + 30,
     );
 
-    const idempotencyKey = `checkout:${order.id}:${totalCents}:${shippingCents}:${appliedCouponCode ?? 'none'}:${shouldEnableInstallments ? effectiveMaxInstallments : 1}`;
+    const idempotencyKey = `checkout:${order.id}:${paymentMethod}:${totalCents}:${shippingCents}:${appliedCouponCode ?? 'none'}:${shouldEnableInstallments ? effectiveMaxInstallments : 1}`;
 
     const session = await this.stripeService.createCheckoutSession(
       {
         mode: 'payment',
         customer: customerId,
+        ...(paymentMethodTypes && {
+          payment_method_types: paymentMethodTypes,
+        }),
         line_items: lineItems,
         ...(stripeCouponId && {
           discounts: [{ coupon: stripeCouponId }],
@@ -279,14 +350,8 @@ export class PaymentsService {
             },
           },
         ],
-        ...(shouldEnableInstallments && {
-          payment_method_options: {
-            card: {
-              installments: {
-                enabled: true,
-              },
-            },
-          },
+        ...(hasPaymentMethodOptions && {
+          payment_method_options: paymentMethodOptions,
         }),
         expires_at: expiresAt,
         success_url: this.resolveReturnUrl(
@@ -297,12 +362,16 @@ export class PaymentsService {
         metadata: {
           orderId: order.id,
           userId: user.id,
+          paymentMethod,
           maxInstallments: String(
             shouldEnableInstallments ? effectiveMaxInstallments : 1,
           ),
           ...(appliedCouponCode && {
             couponCode: appliedCouponCode,
-            discountCents: String(discountCents),
+            discountCents: String(couponDiscountCents),
+          }),
+          ...(pixDiscountCents > 0 && {
+            pixDiscountCents: String(pixDiscountCents),
           }),
         },
         payment_intent_data: {
@@ -341,6 +410,8 @@ export class PaymentsService {
       orderId: order.id,
       expiresAt: new Date(expiresAt * 1000),
       shippingTax: (shippingCents / 100).toFixed(2),
+      pixDiscount: (pixDiscountCents / 100).toFixed(2),
+      paymentMethod,
       total: (totalCents / 100).toFixed(2),
       installmentsEnabled: shouldEnableInstallments,
       maxInstallments: shouldEnableInstallments ? effectiveMaxInstallments : 1,
@@ -373,8 +444,15 @@ export class PaymentsService {
     }
 
     switch (event.type) {
-      case 'checkout.session.completed': {
+      case 'checkout.session.completed':
+      case 'checkout.session.async_payment_succeeded': {
         await this.onCheckoutSessionCompleted(
+          event.data.object as Stripe.Checkout.Session,
+        );
+        break;
+      }
+      case 'checkout.session.async_payment_failed': {
+        await this.onCheckoutSessionPaymentFailed(
           event.data.object as Stripe.Checkout.Session,
         );
         break;
@@ -417,6 +495,13 @@ export class PaymentsService {
   private async onCheckoutSessionCompleted(session: Stripe.Checkout.Session) {
     const orderId = session.metadata?.orderId;
     if (!orderId) {
+      return;
+    }
+
+    if (session.payment_status === 'unpaid') {
+      this.logger.log(
+        `Checkout session ${session.id} concluída aguardando pagamento assíncrono (order ${orderId})`,
+      );
       return;
     }
 
@@ -475,13 +560,15 @@ export class PaymentsService {
     }
   }
 
-  private async onCheckoutSessionExpired(session: Stripe.Checkout.Session) {
+  private async handleCheckoutSessionFailure(
+    session: Stripe.Checkout.Session,
+    reason: string,
+  ) {
     const orderId = session.metadata?.orderId;
     if (!orderId) {
       return;
     }
 
-    const reason = 'Sessão de checkout Stripe expirada';
     await this.paymentsRepository.markOrderPaymentFailedOrExpired({
       orderId,
       stripeCheckoutSessionId: session.id,
@@ -496,6 +583,22 @@ export class PaymentsService {
         { reason },
       );
     }
+  }
+
+  private async onCheckoutSessionExpired(session: Stripe.Checkout.Session) {
+    await this.handleCheckoutSessionFailure(
+      session,
+      'Sessão de checkout Stripe expirada',
+    );
+  }
+
+  private async onCheckoutSessionPaymentFailed(
+    session: Stripe.Checkout.Session,
+  ) {
+    await this.handleCheckoutSessionFailure(
+      session,
+      'Pagamento assíncrono (PIX/Boleto) falhou ou expirou',
+    );
   }
 
   private async onPaymentIntentSucceeded(pi: Stripe.PaymentIntent) {
