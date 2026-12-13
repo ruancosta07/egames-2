@@ -18,11 +18,13 @@ import { AuthGuard } from '../common/guards/auth.guard.js';
 import type { JwtUserPayload } from '../common/types/auth.types.js';
 import {
   AddToCartDto,
+  CreateUserAddressDto,
   DeleteAccountDto,
   PasswordDto,
   ProductRefDto,
   UpdateAccountDto,
   UpdateCartItemDto,
+  UpdateUserAddressDto,
 } from './dto/users.dto.js';
 import { UsersService } from './users.service.js';
 
@@ -56,6 +58,54 @@ export class UsersController {
     @Body() dto: UpdateAccountDto,
   ) {
     return this.usersService.updateAccount(user.id, dto);
+  }
+
+  @ApiOperation({ summary: 'Lista todos os endereços salvos do usuário' })
+  @UseGuards(AuthGuard)
+  @Get('me/addresses')
+  getAddresses(@CurrentUser() user: JwtUserPayload) {
+    return this.usersService.getAddresses(user.id);
+  }
+
+  @ApiOperation({ summary: 'Adiciona um novo endereço salvo' })
+  @UseGuards(AuthGuard)
+  @Post('me/addresses')
+  createAddress(
+    @CurrentUser() user: JwtUserPayload,
+    @Body() dto: CreateUserAddressDto,
+  ) {
+    return this.usersService.createAddress(user.id, dto);
+  }
+
+  @ApiOperation({ summary: 'Atualiza um endereço salvo' })
+  @UseGuards(AuthGuard)
+  @Patch('me/addresses/:id')
+  updateAddress(
+    @CurrentUser() user: JwtUserPayload,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateUserAddressDto,
+  ) {
+    return this.usersService.updateAddress(user.id, id, dto);
+  }
+
+  @ApiOperation({ summary: 'Define um endereço salvo como principal' })
+  @UseGuards(AuthGuard)
+  @Patch('me/addresses/:id/default')
+  setDefaultAddress(
+    @CurrentUser() user: JwtUserPayload,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.usersService.setDefaultAddress(user.id, id);
+  }
+
+  @ApiOperation({ summary: 'Remove um endereço salvo' })
+  @UseGuards(AuthGuard)
+  @Delete('me/addresses/:id')
+  deleteAddress(
+    @CurrentUser() user: JwtUserPayload,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.usersService.deleteAddress(user.id, id);
   }
 
   @ApiOperation({ summary: 'Confirma a senha atual do usuário' })

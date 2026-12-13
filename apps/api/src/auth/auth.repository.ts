@@ -75,6 +75,8 @@ export class AuthRepository {
     email: string;
     password: string | null;
     role: 'client' | 'admin';
+    cpf?: string;
+    phone?: string;
   }): Promise<JwtUserPayload & { emailVerified: boolean }> {
     const normalizedEmail = this.normalizeEmail(data.email);
 
@@ -86,6 +88,8 @@ export class AuthRepository {
           email: normalizedEmail,
           password: data.password,
           role: data.role,
+          ...(data.cpf !== undefined && { cpf: data.cpf }),
+          ...(data.phone !== undefined && { phone: data.phone }),
           emailVerified: false,
           emailVerifiedAt: null,
         })

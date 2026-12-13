@@ -48,7 +48,7 @@ export const relations = defineRelations(
         from: r.users.id,
         to: r.oauthAccounts.userId,
       }),
-      address: r.one.userAddresses({
+      addresses: r.many.userAddresses({
         from: r.users.id,
         to: r.userAddresses.userId,
       }),

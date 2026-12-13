@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
@@ -12,8 +12,28 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
+import {
+  IsCpf,
+  IsPhone,
+  normalizeDigits,
+} from '../../common/validators/brazilian-documents.validator.js';
 
 export class AddressDto {
+  @ApiPropertyOptional({ example: 'Casa' })
+  @IsOptional()
+  @IsString()
+  label?: string;
+
+  @ApiPropertyOptional({ example: 'Ruan Costa' })
+  @IsOptional()
+  @IsString()
+  recipientName?: string;
+
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  @IsBoolean()
+  isDefault?: boolean;
+
   @ApiPropertyOptional({ example: '01001000' })
   @IsOptional()
   @IsString()
@@ -69,6 +89,22 @@ export class UpdateAccountDto {
   @IsEmail()
   email?: string;
 
+  @ApiPropertyOptional({ example: '12345678909' })
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? normalizeDigits(value) : value,
+  )
+  @IsCpf()
+  cpf?: string;
+
+  @ApiPropertyOptional({ example: '11999998888' })
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? normalizeDigits(value) : value,
+  )
+  @IsPhone()
+  phone?: string;
+
   @ApiPropertyOptional({ type: AddressDto })
   @IsOptional()
   @ValidateNested()
@@ -118,6 +154,60 @@ export class AddToCartDto {
   @Min(1)
   quantity?: number;
 }
+
+export class CreateUserAddressDto {
+  @ApiPropertyOptional({ example: 'Casa' })
+  @IsOptional()
+  @IsString()
+  label?: string;
+
+  @ApiPropertyOptional({ example: 'Ruan Costa' })
+  @IsOptional()
+  @IsString()
+  recipientName?: string;
+
+  @ApiProperty({ example: '01001000' })
+  @IsString()
+  @IsNotEmpty()
+  cep: string;
+
+  @ApiProperty({ example: 'Praça da Sé' })
+  @IsString()
+  @IsNotEmpty()
+  logradouro: string;
+
+  @ApiPropertyOptional({ example: 'Apto 12' })
+  @IsOptional()
+  @IsString()
+  complemento?: string;
+
+  @ApiProperty({ example: 'Sé' })
+  @IsString()
+  @IsNotEmpty()
+  bairro: string;
+
+  @ApiProperty({ example: 'São Paulo' })
+  @IsString()
+  @IsNotEmpty()
+  cidade: string;
+
+  @ApiProperty({ example: 'SP' })
+  @IsString()
+  @IsNotEmpty()
+  estado: string;
+
+  @ApiProperty({ example: '100' })
+  @IsString()
+  @IsNotEmpty()
+  numero: string;
+
+  @ApiPropertyOptional({ example: true, default: false })
+  @IsOptional()
+  @IsBoolean()
+  isDefault?: boolean;
+}
+
+export class UpdateUserAddressDto extends PartialType(CreateUserAddressDto) {}
 
 export class UpdateCartItemDto {
   @ApiProperty({ example: '550e8400-e29b-41d4-a716-446655440000' })

@@ -316,6 +316,8 @@ export class AuthService {
       email: normalizedEmail,
       password: hashedPassword,
       role: 'client',
+      ...(dto.cpf !== undefined && { cpf: dto.cpf }),
+      ...(dto.phone !== undefined && { phone: dto.phone }),
     });
 
     await this.issueMagicLink(created, 'verify-account');

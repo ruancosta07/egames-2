@@ -16,6 +16,9 @@ import {
 import { releaseExpiredOrderReservationsInTx } from '../database/stock-reservation.helper.js';
 
 export interface AccountAddressInput {
+  label?: string;
+  recipientName?: string;
+  isDefault?: boolean;
   cep?: string;
   logradouro?: string;
   complemento?: string;
@@ -28,6 +31,8 @@ export interface AccountAddressInput {
 export interface UpdateAccountData {
   name?: string;
   email?: string;
+  cpf?: string;
+  phone?: string;
   twoStepsAuth?: boolean;
   adress?: AccountAddressInput;
 }
@@ -112,6 +117,10 @@ export class UsersRepository {
   async findAddressByUserId(userId: string) {
     const [address] = await this.db
       .select({
+        id: userAddresses.id,
+        label: userAddresses.label,
+        recipientName: userAddresses.recipientName,
+        isDefault: userAddresses.isDefault,
         cep: userAddresses.cep,
         logradouro: userAddresses.logradouro,
         complemento: userAddresses.complemento,
@@ -122,9 +131,149 @@ export class UsersRepository {
       })
       .from(userAddresses)
       .where(eq(userAddresses.userId, userId))
+      .orderBy(desc(userAddresses.isDefault), desc(userAddresses.updatedAt))
       .limit(1);
 
     return address ?? null;
+  }
+
+  async findAddressesByUserId(userId: string) {
+    return this.db
+      .select()
+      .from(userAddresses)
+      .where(eq(userAddresses.userId, userId))
+      .orderBy(desc(userAddresses.isDefault), desc(userAddresses.updatedAt));
+  }
+
+  async createAddress(userId: string, data: AccountAddressInput) {
+    return this.db.transaction(async (tx) => {
+      const existing = await tx
+        .select({ id: userAddresses.id })
+        .from(userAddresses)
+        .where(eq(userAddresses.userId, userId))
+        .limit(1);
+
+      const shouldBeDefault = data.isDefault ?? existing.length === 0;
+      if (shouldBeDefault) {
+        await tx
+          .update(userAddresses)
+          .set({ isDefault: false })
+          .where(eq(userAddresses.userId, userId));
+      }
+
+      const [created] = await tx
+        .insert(userAddresses)
+        .values({
+          userId,
+          label: data.label ?? null,
+          recipientName: data.recipientName ?? null,
+          isDefault: shouldBeDefault,
+          cep: data.cep ?? null,
+          logradouro: data.logradouro ?? null,
+          complemento: data.complemento ?? null,
+          bairro: data.bairro ?? null,
+          cidade: data.cidade ?? null,
+          estado: data.estado ?? null,
+          numero: data.numero ?? null,
+        })
+        .returning();
+
+      return created;
+    });
+  }
+
+  async updateAddress(
+    userId: string,
+    addressId: string,
+    data: AccountAddressInput,
+  ) {
+    return this.db.transaction(async (tx) => {
+      const [current] = await tx
+        .select({ id: userAddresses.id })
+        .from(userAddresses)
+        .where(
+          and(eq(userAddresses.id, addressId), eq(userAddresses.userId, userId)),
+        )
+        .limit(1);
+
+      if (!current) {
+        return null;
+      }
+
+      if (data.isDefault === true) {
+        await tx
+          .update(userAddresses)
+          .set({ isDefault: false })
+          .where(eq(userAddresses.userId, userId));
+      }
+
+      const [updated] = await tx
+        .update(userAddresses)
+        .set({
+          ...(data.label !== undefined && { label: data.label }),
+          ...(data.recipientName !== undefined && {
+            recipientName: data.recipientName,
+          }),
+          ...(data.isDefault !== undefined && { isDefault: data.isDefault }),
+          ...(data.cep !== undefined && { cep: data.cep }),
+          ...(data.logradouro !== undefined && { logradouro: data.logradouro }),
+          ...(data.complemento !== undefined && {
+            complemento: data.complemento,
+          }),
+          ...(data.bairro !== undefined && { bairro: data.bairro }),
+          ...(data.cidade !== undefined && { cidade: data.cidade }),
+          ...(data.estado !== undefined && { estado: data.estado }),
+          ...(data.numero !== undefined && { numero: data.numero }),
+        })
+        .where(
+          and(eq(userAddresses.id, addressId), eq(userAddresses.userId, userId)),
+        )
+        .returning();
+
+      return updated ?? null;
+    });
+  }
+
+  async setDefaultAddress(userId: string, addressId: string) {
+    return this.db.transaction(async (tx) => {
+      const [current] = await tx
+        .select({ id: userAddresses.id })
+        .from(userAddresses)
+        .where(
+          and(eq(userAddresses.id, addressId), eq(userAddresses.userId, userId)),
+        )
+        .limit(1);
+
+      if (!current) {
+        return null;
+      }
+
+      await tx
+        .update(userAddresses)
+        .set({ isDefault: false })
+        .where(eq(userAddresses.userId, userId));
+
+      const [updated] = await tx
+        .update(userAddresses)
+        .set({ isDefault: true })
+        .where(
+          and(eq(userAddresses.id, addressId), eq(userAddresses.userId, userId)),
+        )
+        .returning();
+
+      return updated ?? null;
+    });
+  }
+
+  async deleteAddress(userId: string, addressId: string): Promise<boolean> {
+    const [deleted] = await this.db
+      .delete(userAddresses)
+      .where(
+        and(eq(userAddresses.id, addressId), eq(userAddresses.userId, userId)),
+      )
+      .returning({ id: userAddresses.id });
+
+    return Boolean(deleted);
   }
 
   async findCartItemsByUserId(userId: string) {
@@ -193,6 +342,8 @@ export class UsersRepository {
         email: users.email,
         name: users.name,
         avatarUrl: users.avatarUrl,
+        cpf: users.cpf,
+        phone: users.phone,
         password: users.password,
         role: users.role,
         emailVerified: users.emailVerified,
@@ -239,6 +390,8 @@ export class UsersRepository {
       if (
         data.name !== undefined ||
         data.email !== undefined ||
+        data.cpf !== undefined ||
+        data.phone !== undefined ||
         data.twoStepsAuth !== undefined
       ) {
         await tx
@@ -246,6 +399,8 @@ export class UsersRepository {
           .set({
             ...(data.name !== undefined && { name: data.name }),
             ...(data.email !== undefined && { email: data.email }),
+            ...(data.cpf !== undefined && { cpf: data.cpf }),
+            ...(data.phone !== undefined && { phone: data.phone }),
             ...(data.twoStepsAuth !== undefined && {
               twoStepsAuth: data.twoStepsAuth,
             }),
@@ -254,21 +409,23 @@ export class UsersRepository {
       }
 
       if (data.adress) {
-        await tx
-          .insert(userAddresses)
-          .values({
-            userId,
-            cep: data.adress.cep ?? null,
-            logradouro: data.adress.logradouro ?? null,
-            complemento: data.adress.complemento ?? null,
-            bairro: data.adress.bairro ?? null,
-            cidade: data.adress.cidade ?? null,
-            estado: data.adress.estado ?? null,
-            numero: data.adress.numero ?? null,
-          })
-          .onConflictDoUpdate({
-            target: userAddresses.userId,
-            set: {
+        const [existingAddress] = await tx
+          .select({ id: userAddresses.id })
+          .from(userAddresses)
+          .where(eq(userAddresses.userId, userId))
+          .orderBy(desc(userAddresses.isDefault), desc(userAddresses.updatedAt))
+          .limit(1);
+
+        if (existingAddress) {
+          await tx
+            .update(userAddresses)
+            .set({
+              ...(data.adress.label !== undefined && {
+                label: data.adress.label,
+              }),
+              ...(data.adress.recipientName !== undefined && {
+                recipientName: data.adress.recipientName,
+              }),
               ...(data.adress.cep !== undefined && { cep: data.adress.cep }),
               ...(data.adress.logradouro !== undefined && {
                 logradouro: data.adress.logradouro,
@@ -288,8 +445,23 @@ export class UsersRepository {
               ...(data.adress.numero !== undefined && {
                 numero: data.adress.numero,
               }),
-            },
+            })
+            .where(eq(userAddresses.id, existingAddress.id));
+        } else {
+          await tx.insert(userAddresses).values({
+            userId,
+            label: data.adress.label ?? 'Principal',
+            recipientName: data.adress.recipientName ?? null,
+            isDefault: data.adress.isDefault ?? true,
+            cep: data.adress.cep ?? null,
+            logradouro: data.adress.logradouro ?? null,
+            complemento: data.adress.complemento ?? null,
+            bairro: data.adress.bairro ?? null,
+            cidade: data.adress.cidade ?? null,
+            estado: data.adress.estado ?? null,
+            numero: data.adress.numero ?? null,
           });
+        }
       }
     });
   }

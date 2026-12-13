@@ -17,6 +17,8 @@ export const users = pgTable('users', {
   email: text().notNull().unique(),
   password: text(),
   avatarUrl: text('avatar_url'),
+  cpf: text(),
+  phone: text(),
   role: userRoleEnum().notNull().default('client'),
   emailVerified: boolean('email_verified').notNull().default(false),
   emailVerifiedAt: timestamp('email_verified_at'),
@@ -58,8 +60,10 @@ export const userAddresses = pgTable('user_addresses', {
   id: uuid().defaultRandom().primaryKey(),
   userId: uuid('user_id')
     .notNull()
-    .unique()
     .references(() => users.id, { onDelete: 'cascade' }),
+  label: text(),
+  recipientName: text('recipient_name'),
+  isDefault: boolean('is_default').notNull().default(false),
   cep: text(),
   logradouro: text(),
   complemento: text(),
@@ -67,6 +71,7 @@ export const userAddresses = pgTable('user_addresses', {
   cidade: text(),
   estado: text(),
   numero: text(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at')
     .defaultNow()
     .$onUpdate(() => new Date())
