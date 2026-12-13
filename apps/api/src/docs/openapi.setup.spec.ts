@@ -146,7 +146,11 @@ describe('OpenAPI (Swagger + Scalar) & Docs Auth', () => {
           where: vi.fn(() =>
             Object.assign(Promise.resolve([]), {
               limit: vi.fn(async () => rows),
-              orderBy: vi.fn(async () => []),
+              orderBy: vi.fn(() =>
+                Object.assign(Promise.resolve([]), {
+                  limit: vi.fn(async () => rows),
+                }),
+              ),
             }),
           ),
           orderBy: vi.fn(async () => []),

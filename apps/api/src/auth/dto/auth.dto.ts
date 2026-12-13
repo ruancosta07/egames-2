@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
   IsEmail,
   IsOptional,
@@ -6,6 +7,11 @@ import {
   Length,
   MinLength,
 } from 'class-validator';
+import {
+  IsCpf,
+  IsPhone,
+  normalizeDigits,
+} from '../../common/validators/brazilian-documents.validator.js';
 
 export class RegisterDto {
   @ApiProperty({ example: 'Ruan Costa' })
@@ -26,6 +32,22 @@ export class RegisterDto {
   @IsString()
   @MinLength(8)
   password?: string;
+
+  @ApiPropertyOptional({ example: '12345678909' })
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? normalizeDigits(value) : value,
+  )
+  @IsCpf()
+  cpf?: string;
+
+  @ApiPropertyOptional({ example: '11999998888' })
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? normalizeDigits(value) : value,
+  )
+  @IsPhone()
+  phone?: string;
 }
 
 export class LoginDto {

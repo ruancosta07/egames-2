@@ -15,7 +15,7 @@ describe('PostgreSQL Drizzle Relations', () => {
         'lists',
         'orders',
         'oauthAccounts',
-        'address',
+        'addresses',
       ]),
     );
     expect(Object.keys(relations.carts.relations)).toEqual(

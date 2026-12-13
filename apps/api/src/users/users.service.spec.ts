@@ -1,5 +1,13 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import {
+  isValidCpf,
+  isValidPhone,
+} from '../common/validators/brazilian-documents.validator.js';
 import { UsersRepository } from './users.repository.js';
 import { UsersService } from './users.service.js';
 
@@ -11,6 +19,11 @@ describe('UsersService', () => {
     usersRepositoryMock = {
       countUsers: vi.fn(),
       findAddressByUserId: vi.fn(),
+      findAddressesByUserId: vi.fn(),
+      createAddress: vi.fn(),
+      updateAddress: vi.fn(),
+      setDefaultAddress: vi.fn(),
+      deleteAddress: vi.fn(),
       findCartItemsByUserId: vi.fn(),
       findFavoriteItemsByUserId: vi.fn(),
       findOrdersWithItemsByUserId: vi.fn(),
@@ -204,5 +217,71 @@ describe('UsersService', () => {
     await expect(
       service.moveFavoriteToCart('user-1', 'prod-1'),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('manages multiple user addresses (list, create, update, setDefault, delete)', async () => {
+    const addr = {
+      id: 'addr-1',
+      label: 'Casa',
+      recipientName: 'Ruan',
+      isDefault: true,
+      cep: '01001000',
+    };
+    usersRepositoryMock.findAddressesByUserId.mockResolvedValue([addr]);
+    usersRepositoryMock.createAddress.mockResolvedValue(addr);
+    usersRepositoryMock.updateAddress.mockResolvedValue(addr);
+    usersRepositoryMock.setDefaultAddress.mockResolvedValue(addr);
+    usersRepositoryMock.deleteAddress.mockResolvedValue(true);
+
+    expect(await service.getAddresses('user-1')).toEqual([addr]);
+    expect(
+      await service.createAddress('user-1', {
+        label: 'Casa',
+        cep: '01001000',
+        logradouro: 'Praça da Sé',
+        bairro: 'Sé',
+        cidade: 'São Paulo',
+        estado: 'SP',
+        numero: '100',
+      }),
+    ).toEqual(addr);
+    expect(
+      await service.updateAddress('user-1', 'addr-1', { label: 'Trabalho' }),
+    ).toEqual(addr);
+    expect(await service.setDefaultAddress('user-1', 'addr-1')).toEqual(addr);
+    expect(await service.deleteAddress('user-1', 'addr-1')).toEqual({
+      deleted: true,
+    });
+
+    usersRepositoryMock.deleteAddress.mockResolvedValue(false);
+    await expect(
+      service.deleteAddress('user-1', 'missing'),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('updates cpf and phone in updateAccount and validates Brazilian CPF/phone formats', async () => {
+    usersRepositoryMock.findByIdMinimal.mockResolvedValue({
+      id: 'user-1',
+      email: 'ruan@example.com',
+    });
+
+    await service.updateAccount('user-1', {
+      cpf: '52998224725',
+      phone: '11999998888',
+    });
+
+    expect(usersRepositoryMock.updateAccountAndAddress).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({
+        cpf: '52998224725',
+        phone: '11999998888',
+      }),
+    );
+
+    expect(isValidCpf('529.982.247-25')).toBe(true);
+    expect(isValidCpf('111.111.111-11')).toBe(false);
+    expect(isValidCpf('12345678900')).toBe(false);
+    expect(isValidPhone('(11) 99999-8888')).toBe(true);
+    expect(isValidPhone('123')).toBe(false);
   });
 });

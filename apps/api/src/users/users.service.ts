@@ -7,9 +7,11 @@ import {
 } from '@nestjs/common';
 import bcrypt from 'bcrypt';
 import {
+  CreateUserAddressDto,
   DeleteAccountDto,
   UpdateAccountDto,
   UpdateCartItemDto,
+  UpdateUserAddressDto,
 } from './dto/users.dto.js';
 import { UsersRepository } from './users.repository.js';
 
@@ -24,6 +26,52 @@ export class UsersService {
 
   async getAddress(userId: string) {
     return this.usersRepository.findAddressByUserId(userId);
+  }
+
+  async getAddresses(userId: string) {
+    return this.usersRepository.findAddressesByUserId(userId);
+  }
+
+  async createAddress(userId: string, dto: CreateUserAddressDto) {
+    return this.usersRepository.createAddress(userId, dto);
+  }
+
+  async updateAddress(
+    userId: string,
+    addressId: string,
+    dto: UpdateUserAddressDto,
+  ) {
+    const updated = await this.usersRepository.updateAddress(
+      userId,
+      addressId,
+      dto,
+    );
+    if (!updated) {
+      throw new NotFoundException('Endereço não encontrado');
+    }
+
+    return updated;
+  }
+
+  async setDefaultAddress(userId: string, addressId: string) {
+    const updated = await this.usersRepository.setDefaultAddress(
+      userId,
+      addressId,
+    );
+    if (!updated) {
+      throw new NotFoundException('Endereço não encontrado');
+    }
+
+    return updated;
+  }
+
+  async deleteAddress(userId: string, addressId: string) {
+    const deleted = await this.usersRepository.deleteAddress(userId, addressId);
+    if (!deleted) {
+      throw new NotFoundException('Endereço não encontrado');
+    }
+
+    return { deleted: true };
   }
 
   async getCart(userId: string) {
@@ -59,6 +107,8 @@ export class UsersService {
       email: user.email,
       name: user.name,
       avatarUrl: user.avatarUrl,
+      cpf: user.cpf ?? null,
+      phone: user.phone ?? null,
       role: user.role,
       emailVerified: Boolean(user.emailVerified),
       hasPassword: Boolean(user.password),
@@ -90,6 +140,8 @@ export class UsersService {
     await this.usersRepository.updateAccountAndAddress(userId, {
       name: dto.name,
       email: dto.email,
+      cpf: dto.cpf,
+      phone: dto.phone,
       twoStepsAuth: dto.preferences?.twoStepsAuth,
       adress: dto.adress,
     });
