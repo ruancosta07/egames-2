@@ -121,4 +121,25 @@ describe('Checkout, Stripe Webhook & Admin Orders (E2E)', () => {
       .expect(200);
     expect(patchRes.body.status).toBe('shipped');
   });
+
+  it('POST /orders/:id/checkout accepts pix paymentMethod and rejects invalid paymentMethod', async () => {
+    const orderId = '550e8400-e29b-41d4-a716-446655440000';
+    paymentsServiceMock.createCheckoutSession.mockResolvedValue({
+      sessionId: 'cs_pix_123',
+      checkoutUrl: 'https://checkout.stripe.com/pay/cs_pix_123',
+      paymentMethod: 'pix',
+      pixDiscount: '10.00',
+    });
+
+    const okRes = await request(app.getHttpServer())
+      .post(`/orders/${orderId}/checkout`)
+      .send({ paymentMethod: 'pix' })
+      .expect(201);
+    expect(okRes.body.paymentMethod).toBe('pix');
+
+    await request(app.getHttpServer())
+      .post(`/orders/${orderId}/checkout`)
+      .send({ paymentMethod: 'crypto' })
+      .expect(400);
+  });
 });

@@ -71,6 +71,15 @@ export class CreateCheckoutDto {
   @IsOptional()
   @IsString()
   shippingOptionId?: string;
+
+  @ApiPropertyOptional({
+    enum: ['card', 'pix', 'boleto'],
+    example: 'pix',
+    description: 'Método de pagamento desejado (PIX concede desconto à vista)',
+  })
+  @IsOptional()
+  @IsIn(['card', 'pix', 'boleto'])
+  paymentMethod?: 'card' | 'pix' | 'boleto';
 }
 
 export class RefundOrderDto {
