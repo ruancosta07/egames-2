@@ -219,4 +219,30 @@ export class RedisService implements OnModuleDestroy {
       },
     );
   }
+
+  async ping(): Promise<{
+    ok: boolean;
+    mode: 'redis' | 'memory';
+    error?: string;
+  }> {
+    if (!this.client) {
+      return { ok: true, mode: 'memory' };
+    }
+
+    try {
+      const response = await Promise.race([
+        this.client.ping(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Redis ping timeout')), 2000),
+        ),
+      ]);
+      return { ok: response === 'PONG', mode: 'redis' };
+    } catch (error) {
+      return {
+        ok: false,
+        mode: 'redis',
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
 }

@@ -9,6 +9,7 @@ import { CommonModule } from './common/common.module.js';
 import { CouponsModule } from './coupons/coupons.module.js';
 import { RateLimitGuard } from './common/guards/rate-limit.guard.js';
 import { relations } from './database/schema.js';
+import { HealthModule } from './health/health.module.js';
 import { ListsModule } from './lists/lists.module.js';
 import { OrdersModule } from './orders/orders.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
@@ -39,6 +40,7 @@ const isTestEnv =
           }),
         ]),
     CommonModule,
+    HealthModule,
     AuthModule,
     BannersModule,
     CouponsModule,
