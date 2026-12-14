@@ -29,6 +29,7 @@
     "db:generate": "bun --bun drizzle-kit generate",
     "db:migrate": "bun --bun drizzle-kit migrate",
     "db:push": "bun --bun drizzle-kit push",
+    "db:seed": "bun run src/database/seed.ts",
     "db:studio": "bun --bun drizzle-kit studio"
   },
   "dependencies": {

@@ -5,7 +5,7 @@ watchPatterns = ["apps/api/**", "bun.lock", "package.json"]
 
 [deploy]
 startCommand = "bun dist/main.js"
-healthcheckPath = "/docs"
+healthcheckPath = "/health"
 healthcheckTimeout = 60
 restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 5

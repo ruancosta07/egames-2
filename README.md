@@ -35,9 +35,10 @@ bun install
 # 2. Subir PostgreSQL e Redis
 docker compose up -d
 
-# 3. Aplicar schema e iniciar API em desenvolvimento
+# 3. Aplicar schema, popular dados iniciais (opcional) e iniciar API em desenvolvimento
 cd apps/api
 bun run db:push
+bun run db:seed   # Opcional: popula categorias, produtos, banners, cupons e conta admin
 bun run dev
 ```
 
