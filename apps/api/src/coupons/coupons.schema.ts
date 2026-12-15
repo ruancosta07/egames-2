@@ -26,6 +26,7 @@ export const coupons = pgTable('coupons', {
     .notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true })
     .defaultNow()
+    .$onUpdate(() => new Date())
     .notNull(),
 });
 

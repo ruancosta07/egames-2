@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { isUniqueConstraintError } from '../common/utils/pg-error.util.js';
 import { CouponsRepository } from './coupons.repository.js';
 import type { Coupon } from './coupons.schema.js';
 import type { CreateCouponDto } from './dto/create-coupon.dto.js';
@@ -31,19 +32,36 @@ export class CouponsService {
       );
     }
 
-    return this.couponsRepository.create({
-      code,
-      discountType: dto.discountType,
-      discountValue: dto.discountValue.toFixed(2),
-      minOrderAmount:
-        dto.minOrderAmount !== undefined ? dto.minOrderAmount.toFixed(2) : null,
-      maxUses: dto.maxUses ?? null,
-      startsAt: dto.startsAt ? new Date(dto.startsAt) : null,
-      expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
-      applicableProductIds: dto.applicableProductIds ?? null,
-      applicableCategoryIds: dto.applicableCategoryIds ?? null,
-      isActive: dto.isActive ?? true,
-    });
+    const startsAt = dto.startsAt ? new Date(dto.startsAt) : null;
+    const expiresAt = dto.expiresAt ? new Date(dto.expiresAt) : null;
+    if (startsAt && expiresAt && startsAt > expiresAt) {
+      throw new BadRequestException(
+        'A data de início não pode ser posterior à data de expiração',
+      );
+    }
+
+    try {
+      return await this.couponsRepository.create({
+        code,
+        discountType: dto.discountType,
+        discountValue: dto.discountValue.toFixed(2),
+        minOrderAmount:
+          dto.minOrderAmount !== undefined && dto.minOrderAmount !== null
+            ? dto.minOrderAmount.toFixed(2)
+            : null,
+        maxUses: dto.maxUses ?? null,
+        startsAt,
+        expiresAt,
+        applicableProductIds: dto.applicableProductIds ?? null,
+        applicableCategoryIds: dto.applicableCategoryIds ?? null,
+        isActive: dto.isActive ?? true,
+      });
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictException(`Cupom ${code} já existe`);
+      }
+      throw error;
+    }
   }
 
   async update(id: string, dto: UpdateCouponDto) {
@@ -60,37 +78,76 @@ export class CouponsService {
       }
     }
 
-    return this.couponsRepository.update(id, {
-      ...(code !== undefined ? { code } : {}),
-      ...(dto.discountType !== undefined
-        ? { discountType: dto.discountType }
-        : {}),
-      ...(dto.discountValue !== undefined
-        ? { discountValue: dto.discountValue.toFixed(2) }
-        : {}),
-      ...(dto.minOrderAmount !== undefined
-        ? {
-            minOrderAmount:
-              dto.minOrderAmount !== null
-                ? dto.minOrderAmount.toFixed(2)
-                : null,
-          }
-        : {}),
-      ...(dto.maxUses !== undefined ? { maxUses: dto.maxUses } : {}),
-      ...(dto.startsAt !== undefined
-        ? { startsAt: dto.startsAt ? new Date(dto.startsAt) : null }
-        : {}),
-      ...(dto.expiresAt !== undefined
-        ? { expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null }
-        : {}),
-      ...(dto.applicableProductIds !== undefined
-        ? { applicableProductIds: dto.applicableProductIds }
-        : {}),
-      ...(dto.applicableCategoryIds !== undefined
-        ? { applicableCategoryIds: dto.applicableCategoryIds }
-        : {}),
-      ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
-    });
+    const effectiveDiscountType = dto.discountType ?? existing.discountType;
+    const effectiveDiscountValue =
+      dto.discountValue ?? Number(existing.discountValue);
+    if (effectiveDiscountType === 'percentage' && effectiveDiscountValue > 100) {
+      throw new BadRequestException(
+        'Desconto percentual não pode ser maior que 100%',
+      );
+    }
+
+    const effectiveStartsAt =
+      dto.startsAt !== undefined
+        ? dto.startsAt
+          ? new Date(dto.startsAt)
+          : null
+        : existing.startsAt;
+    const effectiveExpiresAt =
+      dto.expiresAt !== undefined
+        ? dto.expiresAt
+          ? new Date(dto.expiresAt)
+          : null
+        : existing.expiresAt;
+
+    if (
+      effectiveStartsAt &&
+      effectiveExpiresAt &&
+      effectiveStartsAt > effectiveExpiresAt
+    ) {
+      throw new BadRequestException(
+        'A data de início não pode ser posterior à data de expiração',
+      );
+    }
+
+    try {
+      return await this.couponsRepository.update(id, {
+        ...(code !== undefined ? { code } : {}),
+        ...(dto.discountType !== undefined
+          ? { discountType: dto.discountType }
+          : {}),
+        ...(dto.discountValue !== undefined
+          ? { discountValue: dto.discountValue.toFixed(2) }
+          : {}),
+        ...(dto.minOrderAmount !== undefined
+          ? {
+              minOrderAmount:
+                dto.minOrderAmount !== null
+                  ? dto.minOrderAmount.toFixed(2)
+                  : null,
+            }
+          : {}),
+        ...(dto.maxUses !== undefined ? { maxUses: dto.maxUses } : {}),
+        ...(dto.startsAt !== undefined
+          ? { startsAt: dto.startsAt ? new Date(dto.startsAt) : null }
+          : {}),
+        ...(dto.expiresAt !== undefined
+          ? { expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null }
+          : {}),
+        ...(dto.applicableProductIds !== undefined
+          ? { applicableProductIds: dto.applicableProductIds }
+          : {}),
+        ...(dto.applicableCategoryIds !== undefined
+          ? { applicableCategoryIds: dto.applicableCategoryIds }
+          : {}),
+        ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+      });
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictException(`Cupom ${code} já existe`);
+      }
+      throw error;
+    }
   }
 
   async remove(id: string) {
@@ -184,8 +241,8 @@ export class CouponsService {
     return { coupon, discountCents };
   }
 
-  async incrementUsage(code: string): Promise<void> {
-    await this.couponsRepository.incrementUsage(code.trim().toUpperCase());
+  async incrementUsage(code: string): Promise<boolean> {
+    return this.couponsRepository.incrementUsage(code.trim().toUpperCase());
   }
 
   async validateForCheckout(dto: ValidateCouponDto) {

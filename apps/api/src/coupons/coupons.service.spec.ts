@@ -160,4 +160,64 @@ describe('CouponsService', () => {
       finalSubtotalCents: 27000,
     });
   });
+
+  it('rejects startsAt > expiresAt on create and update, and percentage > 100 on update', async () => {
+    const { repo, service } = createMocks();
+    repo.findByCode.mockResolvedValue(undefined);
+
+    await expect(
+      service.create({
+        code: 'BADDATE',
+        discountType: 'fixed',
+        discountValue: 10,
+        startsAt: '2026-12-20T00:00:00Z',
+        expiresAt: '2026-12-10T00:00:00Z',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    repo.findById.mockResolvedValue({
+      id: 'c-1',
+      code: 'PCT',
+      discountType: 'percentage',
+      discountValue: '10.00',
+      startsAt: new Date('2026-12-01T00:00:00Z'),
+      expiresAt: new Date('2026-12-31T00:00:00Z'),
+    });
+
+    await expect(
+      service.update('c-1', { discountValue: 120 }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.update('c-1', { expiresAt: '2026-11-01T00:00:00Z' }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('translates Postgres 23505 unique violation into ConflictException on create and update', async () => {
+    const { repo, service } = createMocks();
+    repo.findByCode.mockResolvedValue(undefined);
+    repo.create.mockRejectedValueOnce({ cause: { code: '23505' } });
+
+    await expect(
+      service.create({
+        code: 'RACE10',
+        discountType: 'percentage',
+        discountValue: 10,
+      }),
+    ).rejects.toThrow(ConflictException);
+
+    repo.findById.mockResolvedValueOnce({
+      id: 'c-1',
+      code: 'OLD10',
+      discountType: 'percentage',
+      discountValue: '10.00',
+      startsAt: null,
+      expiresAt: null,
+    });
+    repo.update.mockRejectedValueOnce({ code: '23505' });
+
+    await expect(
+      service.update('c-1', { code: 'RACE10' }),
+    ).rejects.toThrow(ConflictException);
+  });
 });

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
-import { desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { type Database, products } from '../database/schema.js';
 import { coupons, type Coupon, type NewCoupon } from './coupons.schema.js';
 
@@ -58,14 +58,22 @@ export class CouponsRepository {
     return deleted;
   }
 
-  async incrementUsage(code: string): Promise<void> {
-    await this.db
+  async incrementUsage(code: string): Promise<boolean> {
+    const updated = await this.db
       .update(coupons)
       .set({
         usedCount: sql`${coupons.usedCount} + 1`,
         updatedAt: new Date(),
       })
-      .where(eq(coupons.code, code));
+      .where(
+        and(
+          eq(coupons.code, code),
+          or(isNull(coupons.maxUses), lt(coupons.usedCount, coupons.maxUses)),
+        ),
+      )
+      .returning({ id: coupons.id });
+
+    return updated.length > 0;
   }
 
   async findProductsForValidation(productIds: string[]) {
