@@ -6,6 +6,7 @@ import {
 import { StorageService } from '../common/services/storage.service.js';
 import type { UploadedFile } from '../common/types/auth.types.js';
 import { slugify } from '../common/utils/slug.util.js';
+import { CategoriesRepository } from './categories.repository.js';
 import { CreateCommentDto } from './dto/create-comment.dto.js';
 import { CreateProductDto } from './dto/create-product.dto.js';
 import { ListProductsQueryDto } from './dto/list-products-query.dto.js';
@@ -22,8 +23,19 @@ export type { PaginatedProductsResult, ProductWithComments };
 export class ProductsService {
   constructor(
     private readonly productsRepository: ProductsRepository,
+    private readonly categoriesRepository: CategoriesRepository,
     private readonly storageService: StorageService,
   ) {}
+
+  private async ensureCategoryExists(categoryId?: string): Promise<void> {
+    if (!categoryId) {
+      return;
+    }
+    const category = await this.categoriesRepository.findById(categoryId);
+    if (!category) {
+      throw new NotFoundException('Categoria não encontrada');
+    }
+  }
 
   async findAll(
     query: ListProductsQueryDto = {},
@@ -81,6 +93,8 @@ export class ProductsService {
   }
 
   async create(dto: CreateProductDto, files: UploadedFile[] = []) {
+    await this.ensureCategoryExists(dto.categoryId);
+
     const uploadedUrls = await this.storageService.uploadProductImages(files);
     const images = [...(dto.images ?? []), ...uploadedUrls];
 
@@ -114,6 +128,8 @@ export class ProductsService {
     if (!exists) {
       throw new NotFoundException('Produto não encontrado');
     }
+
+    await this.ensureCategoryExists(dto.categoryId);
 
     const updated = await this.productsRepository.update(id, {
       ...(dto.title !== undefined && {

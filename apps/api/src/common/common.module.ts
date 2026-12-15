@@ -8,6 +8,11 @@ import {
   EMAIL_QUEUE,
   EMAIL_QUEUE_DEFAULT_JOB_OPTIONS,
 } from './queues/email.queue.js';
+import { StockExpirationProcessor } from './queues/stock-expiration.processor.js';
+import {
+  STOCK_EXPIRATION_DEFAULT_JOB_OPTIONS,
+  STOCK_EXPIRATION_QUEUE,
+} from './queues/stock-expiration.queue.js';
 import { EmailSenderService } from './services/email-sender.service.js';
 import { MailService } from './services/mail.service.js';
 import { RedisService } from './services/redis.service.js';
@@ -22,10 +27,16 @@ const isTestEnv =
     ...(isTestEnv
       ? []
       : [
-          BullModule.registerQueue({
-            name: EMAIL_QUEUE,
-            defaultJobOptions: EMAIL_QUEUE_DEFAULT_JOB_OPTIONS,
-          }),
+          BullModule.registerQueue(
+            {
+              name: EMAIL_QUEUE,
+              defaultJobOptions: EMAIL_QUEUE_DEFAULT_JOB_OPTIONS,
+            },
+            {
+              name: STOCK_EXPIRATION_QUEUE,
+              defaultJobOptions: STOCK_EXPIRATION_DEFAULT_JOB_OPTIONS,
+            },
+          ),
         ]),
   ],
   providers: [
@@ -36,7 +47,7 @@ const isTestEnv =
     StorageService,
     EmailSenderService,
     MailService,
-    ...(isTestEnv ? [] : [EmailProcessor]),
+    ...(isTestEnv ? [] : [EmailProcessor, StockExpirationProcessor]),
   ],
   exports: [
     AuthGuard,

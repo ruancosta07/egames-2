@@ -1,12 +1,14 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { StorageService } from '../common/services/storage.service.js';
+import { CategoriesRepository } from './categories.repository.js';
 import { ProductsRepository } from './products.repository.js';
 import { ProductsService } from './products.service.js';
 
 describe('ProductsService', () => {
   let service: ProductsService;
   let productsRepositoryMock: Record<string, ReturnType<typeof vi.fn>>;
+  let categoriesRepositoryMock: Record<string, ReturnType<typeof vi.fn>>;
 
   beforeEach(async () => {
     productsRepositoryMock = {
@@ -25,11 +27,15 @@ describe('ProductsService', () => {
       addCommentAndList: vi.fn().mockResolvedValue([]),
       findFinishedSalesWithItems: vi.fn().mockResolvedValue([]),
     };
+    categoriesRepositoryMock = {
+      findById: vi.fn().mockResolvedValue({ id: 'cat-1', name: 'Monitores' }),
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         ProductsService,
         { provide: ProductsRepository, useValue: productsRepositoryMock },
+        { provide: CategoriesRepository, useValue: categoriesRepositoryMock },
         { provide: StorageService, useValue: { uploadProductImages: vi.fn().mockResolvedValue([]) } },
       ],
     }).compile();
@@ -76,6 +82,21 @@ describe('ProductsService', () => {
   it('throws NotFoundException when product is missing on findOneByIdAndSlug', async () => {
     await expect(
       service.findOneByIdAndSlug('prod-1', 'missing-slug'),
+    ).rejects.toThrow(NotFoundException);
+  });
+
+  it('throws NotFoundException when categoryId does not exist on create', async () => {
+    categoriesRepositoryMock.findById.mockResolvedValueOnce(null);
+
+    await expect(
+      service.create({
+        title: 'Monitor',
+        description: 'Gamer',
+        price: '999.00',
+        category: 'monitores',
+        categoryId: '550e8400-e29b-41d4-a716-446655440999',
+        section: 'ofertas',
+      }),
     ).rejects.toThrow(NotFoundException);
   });
 });

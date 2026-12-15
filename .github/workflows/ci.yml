@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: API (Lint, Build, Migrations & Tests)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: egames_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/egames_test
+      JWT_SECRET: ci-test-jwt-secret-key-minimum-32-chars
+      NODE_ENV: test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Verify Drizzle migrations
+        working-directory: apps/api
+        run: bun run db:migrate
+
+      - name: Lint API
+        working-directory: apps/api
+        run: bun run lint
+
+      - name: Build API
+        working-directory: apps/api
+        run: bun run build
+
+      - name: Unit tests (API)
+        working-directory: apps/api
+        run: bun run test
+
+      - name: E2E tests (API)
+        working-directory: apps/api
+        run: bun run test:e2e
+
+  web:
+    name: Web (Lint & Build)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Lint Web
+        working-directory: apps/web
+        run: bun run lint
+
+      - name: Build Web
+        working-directory: apps/web
+        run: bun run build
