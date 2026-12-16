@@ -189,4 +189,24 @@ describe('Banners, Coupons & Shipping (E2E)', () => {
       items: [{ productId, quantity: 2 }],
     });
   });
+
+  it('POST /coupons rejects whitespace-only code and PATCH /coupons/:id preserves minOrderAmount: null', async () => {
+    await request(app.getHttpServer())
+      .post('/coupons')
+      .send({
+        code: '   ',
+        discountType: 'fixed',
+        discountValue: 10,
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .patch(`/coupons/${couponId}`)
+      .send({ minOrderAmount: null })
+      .expect(200);
+
+    expect(couponsServiceMock.update).toHaveBeenCalledWith(couponId, {
+      minOrderAmount: null,
+    });
+  });
 });

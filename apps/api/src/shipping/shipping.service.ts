@@ -48,24 +48,37 @@ export class ShippingService {
     private readonly shippingRepository: ShippingRepository,
   ) {}
 
-  async quote(dto: QuoteShippingDto): Promise<ShippingQuoteResult> {
+  async quote(
+    dto: QuoteShippingDto,
+    itemsSubtotalCentsOverride?: number,
+  ): Promise<ShippingQuoteResult> {
     const cleanCep = dto.cep.replace(/\D/g, '');
-    const itemsKey = dto.items
+    const aggregatedMap = new Map<string, number>();
+    for (const item of dto.items) {
+      aggregatedMap.set(
+        item.productId,
+        (aggregatedMap.get(item.productId) ?? 0) + item.quantity,
+      );
+    }
+    const aggregatedItems = Array.from(aggregatedMap.entries())
+      .map(([productId, quantity]) => ({ productId, quantity }))
+      .sort((a, b) => a.productId.localeCompare(b.productId));
+
+    const itemsKey = aggregatedItems
       .map((i) => `${i.productId}:${i.quantity}`)
-      .sort()
       .join('|');
     const itemsHash = createHash('sha256')
       .update(itemsKey)
       .digest('hex')
       .slice(0, 12);
-    const cacheKey = `shipping:quote:v2:${cleanCep}:${itemsHash}`;
+    const cacheKey = `shipping:quote:v2:${cleanCep}:${itemsHash}:${itemsSubtotalCentsOverride ?? 'db'}`;
 
     const cached = await this.redisService.get(cacheKey);
     if (cached) {
       return JSON.parse(cached) as ShippingQuoteResult;
     }
 
-    const productIds = [...new Set(dto.items.map((i) => i.productId))];
+    const productIds = aggregatedItems.map((i) => i.productId);
     const dbProducts =
       await this.shippingRepository.findProductsShippingInfo(productIds);
     const productMap = new Map<string, ProductShippingInfo>(
@@ -76,13 +89,19 @@ export class ShippingService {
     let totalWeightGrams = 0;
     let totalVolumetricGrams = 0;
 
-    const gatewayProducts = dto.items.map((item) => {
+    const gatewayProducts = aggregatedItems.map((item) => {
       const info = productMap.get(item.productId);
-      const weightGrams = info?.weightGrams ?? DEFAULT_WEIGHT_GRAMS;
-      const heightCm = info?.heightCm ?? DEFAULT_HEIGHT_CM;
-      const widthCm = info?.widthCm ?? DEFAULT_WIDTH_CM;
-      const lengthCm = info?.lengthCm ?? DEFAULT_LENGTH_CM;
-      const unitPriceCents = info ? Math.round(Number(info.price) * 100) : 0;
+      if (!info) {
+        throw new BadRequestException(
+          `Produto ${item.productId} não encontrado para cálculo de frete`,
+        );
+      }
+
+      const weightGrams = info.weightGrams ?? DEFAULT_WEIGHT_GRAMS;
+      const heightCm = info.heightCm ?? DEFAULT_HEIGHT_CM;
+      const widthCm = info.widthCm ?? DEFAULT_WIDTH_CM;
+      const lengthCm = info.lengthCm ?? DEFAULT_LENGTH_CM;
+      const unitPriceCents = Math.round(Number(info.price) * 100);
 
       itemsSubtotalCents += unitPriceCents * item.quantity;
       totalWeightGrams += weightGrams * item.quantity;
@@ -101,7 +120,10 @@ export class ShippingService {
       };
     });
 
-    const freeShipping = itemsSubtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS;
+    const effectiveSubtotalCents =
+      itemsSubtotalCentsOverride ?? itemsSubtotalCents;
+    const freeShipping =
+      effectiveSubtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS;
     const regionDigit = Number(cleanCep[0] ?? '0');
 
     let options = await this.fetchGatewayOptions(cleanCep, gatewayProducts);
@@ -248,8 +270,9 @@ export class ShippingService {
     cep: string,
     optionId: string,
     items: { productId: string; quantity: number }[],
+    itemsSubtotalCents?: number,
   ): Promise<ShippingOption> {
-    const { options } = await this.quote({ cep, items });
+    const { options } = await this.quote({ cep, items }, itemsSubtotalCents);
     const found = options.find((opt) => opt.id === optionId);
     if (!found) {
       throw new BadRequestException(

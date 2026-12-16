@@ -108,7 +108,16 @@ describe('ShippingService', () => {
   });
 
   it('validates shipping option and throws BadRequestException for unknown option', async () => {
-    const { service } = createService();
+    const { service } = createService({}, [
+      {
+        id: 'p-1',
+        price: '100.00',
+        weightGrams: 500,
+        heightCm: 10,
+        widthCm: 15,
+        lengthCm: 20,
+      },
+    ]);
 
     const option = await service.validateShippingOption('01310-100', 'sedex', [
       { productId: 'p-1', quantity: 1 },
@@ -120,5 +129,60 @@ describe('ShippingService', () => {
         { productId: 'p-1', quantity: 1 },
       ]),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('aggregates duplicate productId quantities before calculating and rejects missing products', async () => {
+    const { service, repoMock } = createService({}, [
+      {
+        id: 'p-1',
+        price: '160.00',
+        weightGrams: 500,
+        heightCm: 10,
+        widthCm: 15,
+        lengthCm: 20,
+      },
+    ]);
+
+    const result = await service.quote({
+      cep: '01310-100',
+      items: [
+        { productId: 'p-1', quantity: 1 },
+        { productId: 'p-1', quantity: 1 },
+      ],
+    });
+
+    expect(repoMock.findProductsShippingInfo).toHaveBeenCalledWith(['p-1']);
+    expect(result.freeShipping).toBe(true);
+
+    await expect(
+      service.quote({
+        cep: '01310-100',
+        items: [{ productId: 'missing-id', quantity: 1 }],
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('uses itemsSubtotalCents override for free shipping rule when provided', async () => {
+    const { service } = createService({}, [
+      {
+        id: 'p-1',
+        price: '350.00',
+        weightGrams: 500,
+        heightCm: 10,
+        widthCm: 15,
+        lengthCm: 20,
+      },
+    ]);
+
+    // Order snapshot had price below R$ 299.00 even though catalog price is now R$ 350.00
+    const result = await service.quote(
+      {
+        cep: '01310-100',
+        items: [{ productId: 'p-1', quantity: 1 }],
+      },
+      25_000,
+    );
+
+    expect(result.freeShipping).toBe(false);
   });
 });
