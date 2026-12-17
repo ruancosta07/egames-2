@@ -22,7 +22,11 @@ const STANDARD_SHIPPING_CENTS = 1_990; // R$ 19,90
 const MIN_INSTALLMENT_CENTS = 1_000; // R$ 10,00
 const MAX_ALLOWED_INSTALLMENTS = 12;
 const STRIPE_MIN_CHECKOUT_EXPIRY_SECONDS = 30 * 60;
-const PIX_DISCOUNT_PERCENTAGE = Number(process.env.PIX_DISCOUNT_PERCENTAGE ?? 5);
+const STRIPE_MIN_BRL_CENTS = 50;
+const ASYNC_PAYMENT_RESERVATION_DAYS = 4;
+const rawPixDiscount = Number(process.env.PIX_DISCOUNT_PERCENTAGE ?? 5);
+const PIX_DISCOUNT_PERCENTAGE =
+  Number.isFinite(rawPixDiscount) && rawPixDiscount >= 0 ? rawPixDiscount : 5;
 
 @Injectable()
 export class PaymentsService {
@@ -178,13 +182,19 @@ export class PaymentsService {
     let shippingName = shippingCents === 0 ? 'Frete Grátis' : 'Frete Padrão';
 
     const cep = dto.shipAddress?.cep ?? order.shipAddress?.cep;
-    if (dto.shippingOptionId && cep) {
+    if (dto.shippingOptionId) {
+      if (!cep) {
+        throw new BadRequestException(
+          'CEP de entrega é obrigatório quando shippingOptionId é informado',
+        );
+      }
       const option = await this.shippingService.validateShippingOption(
         cep,
         dto.shippingOptionId,
         items
           .filter((i) => i.productId !== null)
           .map((i) => ({ productId: i.productId!, quantity: i.quantity })),
+        itemsSubtotalCents,
       );
       shippingCents = option.priceCents;
       shippingName = option.service;
@@ -256,6 +266,12 @@ export class PaymentsService {
       itemsSubtotalCents - totalDiscountCents + shippingCents,
     );
 
+    if (currency === 'brl' && totalCents < STRIPE_MIN_BRL_CENTS) {
+      throw new BadRequestException(
+        'O valor total do pedido deve ser de pelo menos R$ 0,50 para pagamento via Stripe',
+      );
+    }
+
     const enableInstallments =
       paymentMethod === 'card' && (dto.enableInstallments ?? true);
     const requestedMaxInstallments = Math.min(
@@ -274,20 +290,7 @@ export class PaymentsService {
       currency === 'brl' &&
       effectiveMaxInstallments >= 2;
 
-    const configuredMethods = (process.env.STRIPE_ENABLED_PAYMENT_METHODS ?? '')
-      .split(',')
-      .map((m) => m.trim())
-      .filter(
-        (m): m is 'card' | 'pix' | 'boleto' =>
-          m === 'card' || m === 'pix' || m === 'boleto',
-      );
-
-    const paymentMethodTypes: Array<'card' | 'pix' | 'boleto'> | undefined =
-      dto.paymentMethod
-        ? [dto.paymentMethod]
-        : configuredMethods.length > 0
-          ? configuredMethods
-          : undefined;
+    const paymentMethodTypes: Array<'card' | 'pix' | 'boleto'> = [paymentMethod];
 
     const paymentMethodOptions: Stripe.Checkout.SessionCreateParams.PaymentMethodOptions =
       {};
@@ -327,11 +330,16 @@ export class PaymentsService {
 
     const idempotencyKey = `checkout:${order.id}:${paymentMethod}:${totalCents}:${shippingCents}:${appliedCouponCode ?? 'none'}:${shouldEnableInstallments ? effectiveMaxInstallments : 1}`;
 
+    const previousOpenSessions =
+      (await this.paymentsRepository.findOpenCheckoutSessionsByOrderId?.(
+        order.id,
+      )) ?? [];
+
     const session = await this.stripeService.createCheckoutSession(
       {
         mode: 'payment',
         customer: customerId,
-        ...(paymentMethodTypes && {
+        ...(paymentMethodTypes.length > 0 && {
           payment_method_types: paymentMethodTypes,
         }),
         line_items: lineItems,
@@ -378,12 +386,36 @@ export class PaymentsService {
           metadata: {
             orderId: order.id,
             userId: user.id,
-            ...(appliedCouponCode && { couponCode: appliedCouponCode }),
+            ...(appliedCouponCode && {
+              couponCode: appliedCouponCode,
+              discountCents: String(couponDiscountCents),
+            }),
+            ...(pixDiscountCents > 0 && {
+              pixDiscountCents: String(pixDiscountCents),
+            }),
           },
         },
       },
       idempotencyKey,
     );
+
+    for (const prev of previousOpenSessions) {
+      if (
+        prev.stripeCheckoutSessionId &&
+        prev.stripeCheckoutSessionId !== session.id
+      ) {
+        await this.stripeService
+          .expireCheckoutSession?.(prev.stripeCheckoutSessionId)
+          .catch((err) => {
+            this.logger.debug(
+              `Ignorando erro ao expirar sessão anterior ${prev.stripeCheckoutSessionId}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
+      }
+    }
+
+    const effectiveExpiresAt = session.expires_at ?? expiresAt;
+    const reservedUntilDate = new Date(effectiveExpiresAt * 1000);
 
     const payment = await this.paymentsRepository.createPendingPayment({
       orderId: order.id,
@@ -398,6 +430,7 @@ export class PaymentsService {
       idempotencyKey,
       shipAddress: dto.shipAddress,
       shipTax: (shippingCents / 100).toFixed(2),
+      reservedUntil: reservedUntilDate,
       installmentsCount: shouldEnableInstallments
         ? effectiveMaxInstallments
         : 1,
@@ -408,7 +441,7 @@ export class PaymentsService {
       sessionId: session.id,
       paymentId: payment.id,
       orderId: order.id,
-      expiresAt: new Date(expiresAt * 1000),
+      expiresAt: reservedUntilDate,
       shippingTax: (shippingCents / 100).toFixed(2),
       pixDiscount: (pixDiscountCents / 100).toFixed(2),
       paymentMethod,
@@ -416,6 +449,25 @@ export class PaymentsService {
       installmentsEnabled: shouldEnableInstallments,
       maxInstallments: shouldEnableInstallments ? effectiveMaxInstallments : 1,
     };
+  }
+
+  async expireOpenSessionsForOrder(orderId: string): Promise<void> {
+    const openSessions =
+      (await this.paymentsRepository.findOpenCheckoutSessionsByOrderId?.(
+        orderId,
+      )) ?? [];
+
+    for (const s of openSessions) {
+      if (s.stripeCheckoutSessionId) {
+        await this.stripeService
+          .expireCheckoutSession?.(s.stripeCheckoutSessionId)
+          .catch((err) => {
+            this.logger.debug(
+              `Ignorando erro ao expirar sessão Stripe ${s.stripeCheckoutSessionId} do pedido ${orderId}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
+      }
+    }
   }
 
   async handleStripeWebhook(rawBody: Buffer | undefined, signature?: string) {
@@ -443,53 +495,105 @@ export class PaymentsService {
       return { received: true, duplicate: true };
     }
 
-    switch (event.type) {
-      case 'checkout.session.completed':
-      case 'checkout.session.async_payment_succeeded': {
-        await this.onCheckoutSessionCompleted(
-          event.data.object as Stripe.Checkout.Session,
-        );
-        break;
+    try {
+      switch (event.type) {
+        case 'checkout.session.completed':
+        case 'checkout.session.async_payment_succeeded': {
+          await this.onCheckoutSessionCompleted(
+            event.data.object as Stripe.Checkout.Session,
+          );
+          break;
+        }
+        case 'checkout.session.async_payment_failed': {
+          await this.onCheckoutSessionPaymentFailed(
+            event.data.object as Stripe.Checkout.Session,
+          );
+          break;
+        }
+        case 'checkout.session.expired': {
+          await this.onCheckoutSessionExpired(
+            event.data.object as Stripe.Checkout.Session,
+          );
+          break;
+        }
+        case 'payment_intent.succeeded': {
+          await this.onPaymentIntentSucceeded(
+            event.data.object as Stripe.PaymentIntent,
+          );
+          break;
+        }
+        case 'payment_intent.payment_failed': {
+          await this.onPaymentIntentFailed(
+            event.data.object as Stripe.PaymentIntent,
+          );
+          break;
+        }
+        case 'charge.refunded': {
+          await this.onChargeRefunded(event.data.object as Stripe.Charge);
+          break;
+        }
+        case 'charge.dispute.created': {
+          await this.onChargeDisputeCreated(
+            event.data.object as Stripe.Dispute,
+          );
+          break;
+        }
+        default:
+          this.logger.debug(`Evento Stripe ignorado: ${event.type}`);
       }
-      case 'checkout.session.async_payment_failed': {
-        await this.onCheckoutSessionPaymentFailed(
-          event.data.object as Stripe.Checkout.Session,
-        );
-        break;
-      }
-      case 'checkout.session.expired': {
-        await this.onCheckoutSessionExpired(
-          event.data.object as Stripe.Checkout.Session,
-        );
-        break;
-      }
-      case 'payment_intent.succeeded': {
-        await this.onPaymentIntentSucceeded(
-          event.data.object as Stripe.PaymentIntent,
-        );
-        break;
-      }
-      case 'payment_intent.payment_failed': {
-        await this.onPaymentIntentFailed(
-          event.data.object as Stripe.PaymentIntent,
-        );
-        break;
-      }
-      case 'charge.refunded': {
-        await this.onChargeRefunded(event.data.object as Stripe.Charge);
-        break;
-      }
-      case 'charge.dispute.created': {
-        await this.onChargeDisputeCreated(
-          event.data.object as Stripe.Dispute,
-        );
-        break;
-      }
-      default:
-        this.logger.debug(`Evento Stripe ignorado: ${event.type}`);
+    } catch (error) {
+      await this.paymentsRepository
+        .deleteWebhookEvent?.(event.id)
+        .catch(() => undefined);
+      throw error;
     }
 
     return { received: true };
+  }
+
+  private async handleLatePaymentStockUnavailable(input: {
+    orderId: string;
+    stripeCheckoutSessionId?: string;
+    stripePaymentIntentId?: string;
+    amountPaid?: string;
+  }) {
+    this.logger.error(
+      `Pagamento tardio recebido para pedido cancelado ${input.orderId}, mas não há estoque disponível para reativação.`,
+    );
+
+    if (input.stripePaymentIntentId) {
+      try {
+        const refund = await this.stripeService.createRefund(
+          {
+            payment_intent: input.stripePaymentIntentId,
+            reason: 'requested_by_customer',
+          },
+          `late-stock-unavailable:${input.stripePaymentIntentId}`,
+        );
+        await this.paymentsRepository.markLatePaymentRefundedOrDisputed?.({
+          orderId: input.orderId,
+          stripeCheckoutSessionId: input.stripeCheckoutSessionId,
+          stripePaymentIntentId: input.stripePaymentIntentId,
+          status: 'refunded',
+          stripeRefundId: refund.id,
+          refundedAmount: input.amountPaid,
+        });
+        return;
+      } catch (refundError) {
+        this.logger.error(
+          `Falha ao reembolsar automaticamente pagamento tardio sem estoque do pedido ${input.orderId}: ${refundError instanceof Error ? refundError.message : String(refundError)}`,
+        );
+      }
+    }
+
+    await this.paymentsRepository.markLatePaymentRefundedOrDisputed?.({
+      orderId: input.orderId,
+      stripeCheckoutSessionId: input.stripeCheckoutSessionId,
+      stripePaymentIntentId: input.stripePaymentIntentId,
+      status: 'disputed',
+      failureReason:
+        'Pagamento tardio recebido após cancelamento sem estoque disponível',
+    });
   }
 
   private async onCheckoutSessionCompleted(session: Stripe.Checkout.Session) {
@@ -501,6 +605,13 @@ export class PaymentsService {
     if (session.payment_status === 'unpaid') {
       this.logger.log(
         `Checkout session ${session.id} concluída aguardando pagamento assíncrono (order ${orderId})`,
+      );
+      const asyncExpiry = new Date(
+        Date.now() + ASYNC_PAYMENT_RESERVATION_DAYS * 24 * 60 * 60 * 1000,
+      );
+      await this.paymentsRepository.extendOrderReservationForAsyncPayment?.(
+        orderId,
+        asyncExpiry,
       );
       return;
     }
@@ -541,6 +652,15 @@ export class PaymentsService {
         ? (session.amount_total / 100).toFixed(2)
         : undefined;
 
+    const couponDiscountCents =
+      Number(session.metadata?.discountCents ?? 0) || 0;
+    const pixDiscountCents =
+      Number(session.metadata?.pixDiscountCents ?? 0) || 0;
+    const extraDiscountCents =
+      couponDiscountCents + pixDiscountCents ||
+      session.total_details?.amount_discount ||
+      0;
+
     const result = await this.paymentsRepository.markOrderPaidFromStripe({
       orderId,
       stripeCheckoutSessionId: session.id,
@@ -548,9 +668,20 @@ export class PaymentsService {
       stripeChargeId,
       paymentMethod,
       amountPaid,
+      extraDiscountCents,
       installmentsCount,
       installmentAmount,
     });
+
+    if (result.stockUnavailable) {
+      await this.handleLatePaymentStockUnavailable({
+        orderId,
+        stripeCheckoutSessionId: session.id,
+        stripePaymentIntentId: paymentIntentId,
+        amountPaid,
+      });
+      return;
+    }
 
     if (result.confirmed && result.userId) {
       if (session.metadata?.couponCode) {
@@ -563,19 +694,22 @@ export class PaymentsService {
   private async handleCheckoutSessionFailure(
     session: Stripe.Checkout.Session,
     reason: string,
+    onlyCancelIfActiveSession = false,
   ) {
     const orderId = session.metadata?.orderId;
     if (!orderId) {
       return;
     }
 
-    await this.paymentsRepository.markOrderPaymentFailedOrExpired({
-      orderId,
-      stripeCheckoutSessionId: session.id,
-      reason,
-    });
+    const outcome =
+      await this.paymentsRepository.markOrderPaymentFailedOrExpired({
+        orderId,
+        stripeCheckoutSessionId: session.id,
+        reason,
+        onlyCancelIfActiveSession,
+      });
 
-    if (session.metadata?.userId) {
+    if (outcome?.canceledOrder !== false && session.metadata?.userId) {
       await this.sendOrderStatusEmailIfPossible(
         session.metadata.userId,
         orderId,
@@ -589,6 +723,7 @@ export class PaymentsService {
     await this.handleCheckoutSessionFailure(
       session,
       'Sessão de checkout Stripe expirada',
+      true,
     );
   }
 
@@ -607,28 +742,57 @@ export class PaymentsService {
       return;
     }
 
+    let resolvedPi = pi;
+    if (typeof pi.latest_charge === 'string') {
+      resolvedPi = await this.stripeService.retrievePaymentIntent(pi.id);
+    }
+
     const charge =
-      typeof pi.latest_charge === 'object' ? pi.latest_charge : null;
+      typeof resolvedPi.latest_charge === 'object'
+        ? resolvedPi.latest_charge
+        : null;
     const installmentsCount =
       charge?.payment_method_details?.card?.installments?.plan?.count ?? 1;
     const installmentAmount =
       installmentsCount > 1
-        ? (pi.amount / 100 / installmentsCount).toFixed(2)
+        ? (resolvedPi.amount / 100 / installmentsCount).toFixed(2)
         : undefined;
+
+    const couponDiscountCents =
+      Number(resolvedPi.metadata?.discountCents ?? 0) || 0;
+    const pixDiscountCents =
+      Number(resolvedPi.metadata?.pixDiscountCents ?? 0) || 0;
+    const extraDiscountCents = couponDiscountCents + pixDiscountCents;
+    const amountPaid = (resolvedPi.amount_received / 100).toFixed(2);
 
     const result = await this.paymentsRepository.markOrderPaidFromStripe({
       orderId,
-      stripePaymentIntentId: pi.id,
+      stripePaymentIntentId: resolvedPi.id,
       stripeChargeId: charge?.id,
-      paymentMethod: charge?.payment_method_details?.type ?? 'card',
-      amountPaid: (pi.amount_received / 100).toFixed(2),
+      paymentMethod:
+        charge?.payment_method_details?.type ??
+        resolvedPi.payment_method_types?.[0] ??
+        'card',
+      amountPaid,
+      extraDiscountCents,
       installmentsCount,
       installmentAmount,
     });
 
+    if (result.stockUnavailable) {
+      await this.handleLatePaymentStockUnavailable({
+        orderId,
+        stripePaymentIntentId: resolvedPi.id,
+        amountPaid,
+      });
+      return;
+    }
+
     if (result.confirmed && result.userId) {
-      if (pi.metadata?.couponCode) {
-        await this.couponsService.incrementUsage(pi.metadata.couponCode);
+      if (resolvedPi.metadata?.couponCode) {
+        await this.couponsService.incrementUsage(
+          resolvedPi.metadata.couponCode,
+        );
       }
       await this.sendConfirmationEmailIfPossible(result.userId, orderId);
     }
@@ -679,7 +843,7 @@ export class PaymentsService {
     const isPartial = refundedCents < charge.amount;
     const refundedAmount = (refundedCents / 100).toFixed(2);
 
-    await this.paymentsRepository.markOrderRefunded({
+    const outcome = await this.paymentsRepository.markOrderRefunded({
       orderId: payment.orderId,
       paymentId: payment.id,
       refundedAmount,
@@ -687,12 +851,14 @@ export class PaymentsService {
       restoreStock: false,
     });
 
-    await this.sendOrderStatusEmailIfPossible(
-      payment.userId,
-      payment.orderId,
-      'refunded',
-      { refundedAmount },
-    );
+    if (outcome?.updated !== false) {
+      await this.sendOrderStatusEmailIfPossible(
+        payment.userId,
+        payment.orderId,
+        'refunded',
+        { refundedAmount },
+      );
+    }
   }
 
   private async onChargeDisputeCreated(dispute: Stripe.Dispute) {
@@ -780,11 +946,27 @@ export class PaymentsService {
   }
 
   async refundOrder(orderId: string, dto: RefundOrderDto) {
-    const payment =
-      await this.paymentsRepository.findLatestPaymentByOrderId(orderId);
+    const context = this.paymentsRepository.getRefundContextForOrder
+      ? await this.paymentsRepository.getRefundContextForOrder(orderId)
+      : {
+          order: null,
+          payment:
+            await this.paymentsRepository.findLatestPaymentByOrderId(orderId),
+        };
+
+    const { order, payment } = context;
     if (!payment || !payment.stripePaymentIntentId) {
       throw new NotFoundException(
         'Pagamento Stripe não encontrado para este pedido',
+      );
+    }
+
+    if (
+      order &&
+      (order.status === 'canceled' || order.paymentStatus === 'refunded')
+    ) {
+      throw new ConflictException(
+        'Este pedido já foi cancelado ou totalmente reembolsado',
       );
     }
 
@@ -809,6 +991,12 @@ export class PaymentsService {
     );
     const remainingCents = totalCents - alreadyRefundedCents;
 
+    if (remainingCents <= 0) {
+      throw new ConflictException(
+        'Não há saldo disponível para reembolso neste pagamento',
+      );
+    }
+
     if (amountCents !== undefined && amountCents > remainingCents) {
       throw new BadRequestException(
         'Valor do reembolso excede o saldo disponível do pagamento',
@@ -821,14 +1009,20 @@ export class PaymentsService {
         ...(amountCents !== undefined && { amount: amountCents }),
         reason: dto.reason ?? 'requested_by_customer',
       },
-      `refund:${payment.id}:${amountCents ?? 'full'}`,
+      `refund:${payment.id}:${alreadyRefundedCents}:${amountCents ?? 'full'}`,
     );
 
-    const newRefundedTotalCents =
-      alreadyRefundedCents + (refund.amount ?? remainingCents);
+    const isDuplicateStripeRefund =
+      Boolean(payment.stripeRefundId) && payment.stripeRefundId === refund.id;
+    const newRefundedTotalCents = isDuplicateStripeRefund
+      ? alreadyRefundedCents
+      : Math.min(
+          totalCents,
+          alreadyRefundedCents + (refund.amount ?? remainingCents),
+        );
     const isPartial = newRefundedTotalCents < totalCents;
 
-    await this.paymentsRepository.markOrderRefunded({
+    const outcome = await this.paymentsRepository.markOrderRefunded({
       orderId,
       paymentId: payment.id,
       stripeRefundId: refund.id,
@@ -837,12 +1031,14 @@ export class PaymentsService {
       restoreStock: dto.restoreStock ?? false,
     });
 
-    await this.sendOrderStatusEmailIfPossible(
-      payment.userId,
-      orderId,
-      'refunded',
-      { refundedAmount: (newRefundedTotalCents / 100).toFixed(2) },
-    );
+    if (outcome?.updated !== false) {
+      await this.sendOrderStatusEmailIfPossible(
+        payment.userId,
+        orderId,
+        'refunded',
+        { refundedAmount: (newRefundedTotalCents / 100).toFixed(2) },
+      );
+    }
 
     return {
       message: isPartial

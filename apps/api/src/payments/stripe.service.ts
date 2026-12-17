@@ -52,6 +52,12 @@ export class StripeService {
     );
   }
 
+  async expireCheckoutSession(
+    sessionId: string,
+  ): Promise<Stripe.Checkout.Session> {
+    return this.getClient().checkout.sessions.expire(sessionId);
+  }
+
   async createCoupon(
     params: Stripe.CouponCreateParams,
     idempotencyKey?: string,

@@ -37,6 +37,7 @@ describe('PaymentsService', () => {
       createCoupon: vi.fn().mockResolvedValue({ id: 'stripe_coupon_1' }),
       retrievePaymentIntent: vi.fn(),
       createRefund: vi.fn(),
+      expireCheckoutSession: vi.fn().mockResolvedValue({ id: 'cs_old' }),
       constructWebhookEvent: vi.fn(),
     };
 
@@ -49,13 +50,18 @@ describe('PaymentsService', () => {
       }),
       setUserStripeCustomerId: vi.fn().mockResolvedValue(undefined),
       getOrderWithItemsForUser: vi.fn(),
+      findOpenCheckoutSessionsByOrderId: vi.fn().mockResolvedValue([]),
       createPendingPayment: vi.fn(),
       recordWebhookEventIfNew: vi.fn().mockResolvedValue(true),
+      deleteWebhookEvent: vi.fn().mockResolvedValue(undefined),
+      extendOrderReservationForAsyncPayment: vi.fn().mockResolvedValue(undefined),
       markOrderPaidFromStripe: vi.fn(),
-      markOrderPaymentFailedOrExpired: vi.fn(),
+      markLatePaymentRefundedOrDisputed: vi.fn().mockResolvedValue(undefined),
+      markOrderPaymentFailedOrExpired: vi.fn().mockResolvedValue({ canceledOrder: true }),
       findPaymentByStripePaymentIntentId: vi.fn(),
       findLatestPaymentByOrderId: vi.fn(),
-      markOrderRefunded: vi.fn(),
+      getRefundContextForOrder: vi.fn(),
+      markOrderRefunded: vi.fn().mockResolvedValue({ updated: true }),
       markOrderDisputed: vi.fn(),
     };
 
@@ -293,6 +299,7 @@ describe('PaymentsService', () => {
       orderId: 'order-1',
       stripeCheckoutSessionId: 'cs_exp',
       reason: 'Sessão de checkout Stripe expirada',
+      onlyCancelIfActiveSession: true,
     });
     expect(mailServiceMock.sendOrderStatusEmail).toHaveBeenCalledWith(
       'buyer@example.com',
@@ -304,13 +311,17 @@ describe('PaymentsService', () => {
   });
 
   it('performs partial refund and updates payment status', async () => {
-    paymentsRepositoryMock.findLatestPaymentByOrderId.mockResolvedValue({
-      id: 'pay-1',
-      orderId: 'order-1',
-      status: 'paid',
-      amount: '200.00',
-      refundedAmount: '0.00',
-      stripePaymentIntentId: 'pi_1',
+    paymentsRepositoryMock.getRefundContextForOrder.mockResolvedValue({
+      order: { id: 'order-1', status: 'finished', paymentStatus: 'paid' },
+      payment: {
+        id: 'pay-1',
+        orderId: 'order-1',
+        userId: 'user-1',
+        status: 'paid',
+        amount: '200.00',
+        refundedAmount: '0.00',
+        stripePaymentIntentId: 'pi_1',
+      },
     });
     stripeServiceMock.createRefund.mockResolvedValue({
       id: 're_1',
@@ -328,7 +339,7 @@ describe('PaymentsService', () => {
         amount: 5000,
         reason: 'requested_by_customer',
       },
-      'refund:pay-1:5000',
+      'refund:pay-1:0:5000',
     );
     expect(paymentsRepositoryMock.markOrderRefunded).toHaveBeenCalledWith({
       orderId: 'order-1',
@@ -371,9 +382,10 @@ describe('PaymentsService', () => {
     });
     shippingServiceMock.validateShippingOption.mockResolvedValue({
       id: 'sedex',
-      name: 'SEDEX Expresso',
+      carrier: 'Correios',
+      service: 'SEDEX Expresso',
       priceCents: 2990,
-      estimatedDays: 2,
+      deliveryDays: 2,
     });
     couponsServiceMock.validateAndCalculateDiscount.mockResolvedValue({
       coupon: { code: 'EGAMES10' },
@@ -395,6 +407,7 @@ describe('PaymentsService', () => {
       '01310-100',
       'sedex',
       [{ productId: 'prod-1', quantity: 1 }],
+      20000,
     );
     expect(couponsServiceMock.validateAndCalculateDiscount).toHaveBeenCalledWith(
       'EGAMES10',
@@ -608,6 +621,236 @@ describe('PaymentsService', () => {
       orderId: 'order-boleto-2',
       stripeCheckoutSessionId: 'cs_boleto_fail',
       reason: 'Pagamento assíncrono (PIX/Boleto) falhou ou expirou',
+      onlyCancelIfActiveSession: false,
     });
+  });
+
+  it('deletes webhook event on transient failure so Stripe can retry', async () => {
+    stripeServiceMock.constructWebhookEvent.mockReturnValue({
+      id: 'evt_transient',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_err',
+          payment_status: 'paid',
+          payment_intent: 'pi_err',
+          metadata: { orderId: 'order-1' },
+        },
+      },
+    });
+    stripeServiceMock.retrievePaymentIntent.mockRejectedValue(
+      new Error('Stripe timeout'),
+    );
+
+    await expect(
+      service.handleStripeWebhook(Buffer.from('{}'), 'sig_valid'),
+    ).rejects.toThrow('Stripe timeout');
+
+    expect(paymentsRepositoryMock.deleteWebhookEvent).toHaveBeenCalledWith(
+      'evt_transient',
+    );
+  });
+
+  it('extends order reservation on unpaid checkout.session.completed for async payment', async () => {
+    stripeServiceMock.constructWebhookEvent.mockReturnValue({
+      id: 'evt_boleto_unpaid',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_boleto_unpaid',
+          payment_status: 'unpaid',
+          metadata: { orderId: 'order-boleto-unpaid' },
+        },
+      },
+    });
+
+    await service.handleStripeWebhook(Buffer.from('{}'), 'sig_valid');
+
+    expect(
+      paymentsRepositoryMock.extendOrderReservationForAsyncPayment,
+    ).toHaveBeenCalledWith('order-boleto-unpaid', expect.any(Date));
+  });
+
+  it('expands latest_charge on payment_intent.succeeded when latest_charge is a string', async () => {
+    stripeServiceMock.constructWebhookEvent.mockReturnValue({
+      id: 'evt_pi_str',
+      type: 'payment_intent.succeeded',
+      data: {
+        object: {
+          id: 'pi_str',
+          amount: 20000,
+          amount_received: 20000,
+          latest_charge: 'ch_str',
+          metadata: { orderId: 'order-1' },
+        },
+      },
+    });
+    stripeServiceMock.retrievePaymentIntent.mockResolvedValue({
+      id: 'pi_str',
+      amount: 20000,
+      amount_received: 20000,
+      latest_charge: {
+        id: 'ch_str',
+        payment_method_details: {
+          type: 'card',
+          card: { installments: { plan: { count: 2 } } },
+        },
+      },
+      metadata: { orderId: 'order-1' },
+    });
+    paymentsRepositoryMock.markOrderPaidFromStripe.mockResolvedValue({
+      confirmed: true,
+      userId: 'user-1',
+    });
+
+    await service.handleStripeWebhook(Buffer.from('{}'), 'sig_valid');
+
+    expect(stripeServiceMock.retrievePaymentIntent).toHaveBeenCalledWith('pi_str');
+    expect(
+      paymentsRepositoryMock.markOrderPaidFromStripe,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderId: 'order-1',
+        stripePaymentIntentId: 'pi_str',
+        stripeChargeId: 'ch_str',
+        installmentsCount: 2,
+        installmentAmount: '100.00',
+      }),
+    );
+  });
+
+  it('automatically refunds late payment when canceled order lacks stock', async () => {
+    stripeServiceMock.constructWebhookEvent.mockReturnValue({
+      id: 'evt_late_no_stock',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_late',
+          payment_status: 'paid',
+          payment_intent: 'pi_late',
+          amount_total: 15000,
+          metadata: { orderId: 'order-canceled' },
+        },
+      },
+    });
+    stripeServiceMock.retrievePaymentIntent.mockResolvedValue({
+      id: 'pi_late',
+      amount: 15000,
+      latest_charge: { id: 'ch_late', payment_method_details: { type: 'pix' } },
+    });
+    paymentsRepositoryMock.markOrderPaidFromStripe.mockResolvedValue({
+      confirmed: false,
+      stockUnavailable: true,
+      userId: 'user-1',
+    });
+    stripeServiceMock.createRefund.mockResolvedValue({ id: 're_late' });
+
+    await service.handleStripeWebhook(Buffer.from('{}'), 'sig_valid');
+
+    expect(stripeServiceMock.createRefund).toHaveBeenCalledWith(
+      { payment_intent: 'pi_late', reason: 'requested_by_customer' },
+      'late-stock-unavailable:pi_late',
+    );
+    expect(
+      paymentsRepositoryMock.markLatePaymentRefundedOrDisputed,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderId: 'order-canceled',
+        status: 'refunded',
+        stripeRefundId: 're_late',
+      }),
+    );
+  });
+
+  it('uses distinct idempotency keys for consecutive partial refunds of same amount and avoids duplicate emails', async () => {
+    paymentsRepositoryMock.getRefundContextForOrder.mockResolvedValue({
+      order: { id: 'order-1', status: 'finished', paymentStatus: 'partially_refunded' },
+      payment: {
+        id: 'pay-1',
+        orderId: 'order-1',
+        userId: 'user-1',
+        status: 'partially_refunded',
+        amount: '200.00',
+        refundedAmount: '50.00',
+        stripePaymentIntentId: 'pi_1',
+        stripeRefundId: 're_1',
+      },
+    });
+    stripeServiceMock.createRefund.mockResolvedValue({
+      id: 're_2',
+      amount: 5000,
+    });
+    paymentsRepositoryMock.markOrderRefunded.mockResolvedValue({ updated: false });
+
+    const res = await service.refundOrder('order-1', { amount: '50.00' });
+
+    expect(stripeServiceMock.createRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ amount: 5000 }),
+      'refund:pay-1:5000:5000',
+    );
+    expect(res.refundedAmount).toBe('100.00');
+    expect(mailServiceMock.sendOrderStatusEmail).not.toHaveBeenCalled();
+  });
+
+  it('rejects shippingOptionId without CEP and total below Stripe BRL minimum (R$ 0,50)', async () => {
+    const reservedUntil = new Date(Date.now() + 25 * 60 * 1000);
+    paymentsRepositoryMock.getOrderWithItemsForUser.mockResolvedValue({
+      order: {
+        id: 'order-1',
+        userId: 'user-1',
+        status: 'pending',
+        reservedUntil,
+        shipAddress: null,
+      },
+      items: [
+        {
+          productId: 'prod-1',
+          title: 'Item',
+          price: '10.00',
+          quantity: 1,
+          images: [],
+          slug: 'item',
+        },
+      ],
+    });
+
+    await expect(
+      service.createCheckoutSession(mockUser, 'order-1', {
+        shippingOptionId: 'sedex',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    paymentsRepositoryMock.getOrderWithItemsForUser.mockResolvedValue({
+      order: {
+        id: 'order-free-ship',
+        userId: 'user-1',
+        status: 'pending',
+        reservedUntil,
+        shipAddress: { cep: '01310-100' },
+      },
+      items: [
+        {
+          productId: 'prod-1',
+          title: 'Barato',
+          price: '0.40',
+          quantity: 1,
+          images: [],
+          slug: 'barato',
+        },
+      ],
+    });
+    shippingServiceMock.validateShippingOption.mockResolvedValue({
+      id: 'free',
+      carrier: 'Egames',
+      service: 'Frete Grátis',
+      priceCents: 0,
+      deliveryDays: 5,
+    });
+
+    await expect(
+      service.createCheckoutSession(mockUser, 'order-free-ship', {
+        shippingOptionId: 'free',
+      }),
+    ).rejects.toThrow(BadRequestException);
   });
 });
