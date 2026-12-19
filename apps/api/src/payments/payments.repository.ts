@@ -1,6 +1,19 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
-import { and, asc, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  ne,
+  or,
+  sql,
+} from 'drizzle-orm';
+import { coupons } from '../coupons/coupons.schema.js';
 import {
   type Database,
   orderItems,
@@ -387,6 +400,7 @@ export class PaymentsRepository {
     paymentMethod?: string;
     amountPaid?: string;
     extraDiscountCents?: number;
+    couponCode?: string;
     installmentsCount?: number;
     installmentAmount?: string;
   }): Promise<{
@@ -394,6 +408,9 @@ export class PaymentsRepository {
     userId?: string;
     stockUnavailable?: boolean;
   }> {
+    const normalizedCouponCode =
+      input.couponCode?.trim().toUpperCase() || undefined;
+
     return this.db.transaction(async (tx) => {
       const [existingOrder] = await tx
         .select()
@@ -500,6 +517,7 @@ export class PaymentsRepository {
           orderDate: existingOrder.orderDate ?? now.toISOString(),
           installmentsCount,
           discount: (totalDiscountCents / 100).toFixed(2),
+          ...(normalizedCouponCode && { couponCode: normalizedCouponCode }),
           ...(input.installmentAmount !== undefined && {
             installmentAmount: input.installmentAmount,
           }),
@@ -516,6 +534,24 @@ export class PaymentsRepository {
       await this.updatePaymentFromStripeInTx(tx, input, now, {
         markPaid: true,
       });
+
+      if (normalizedCouponCode) {
+        await tx
+          .update(coupons)
+          .set({
+            usedCount: sql`${coupons.usedCount} + 1`,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(coupons.code, normalizedCouponCode),
+              or(
+                isNull(coupons.maxUses),
+                lt(coupons.usedCount, coupons.maxUses),
+              ),
+            ),
+          );
+      }
 
       return { confirmed: true, userId: existingOrder.userId };
     });

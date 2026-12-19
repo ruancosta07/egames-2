@@ -303,4 +303,130 @@ describe('PaymentsRepository', () => {
       stripeChargeId: 'ch_backfill',
     });
   });
+
+  it('persists normalized couponCode on orders and increments coupons.usedCount inside the transaction', async () => {
+    const selectQueue: unknown[][] = [
+      [
+        {
+          id: 'order-coupon',
+          userId: 'user-1',
+          status: 'pending',
+          paymentStatus: 'awaiting_payment',
+          paymentMethod: 'card',
+          orderDate: null,
+        },
+      ],
+      [{ productId: 'prod-1', price: '100.00', oldPrice: null, quantity: 1 }],
+      [{ id: 'prod-1' }], // lockAndCommitReservedStockInTx
+      [], // no cart
+      [
+        {
+          id: 'pay-1',
+          status: 'awaiting_payment',
+          paidAt: null,
+          stripePaymentIntentId: null,
+          stripeChargeId: null,
+          installmentsCount: 1,
+        },
+      ],
+    ];
+    const updateCalls: Array<{ table: unknown; payload: unknown }> = [];
+
+    const txMock = {
+      select: vi.fn(() => createSelectChain(selectQueue.shift() ?? [])),
+      update: vi.fn((table: unknown) => ({
+        set: vi.fn((payload: unknown) => {
+          updateCalls.push({ table, payload });
+          return {
+            where: vi.fn().mockResolvedValue(undefined),
+          };
+        }),
+      })),
+    };
+
+    dbMock.transaction = vi.fn(async (cb: (tx: typeof txMock) => unknown) =>
+      cb(txMock),
+    );
+
+    const result = await repository.markOrderPaidFromStripe({
+      orderId: 'order-coupon',
+      stripeCheckoutSessionId: 'cs_coupon',
+      couponCode: '  egames10  ',
+      extraDiscountCents: 1000,
+    });
+
+    expect(result).toEqual({ confirmed: true, userId: 'user-1' });
+    // Order update includes normalized couponCode
+    expect(updateCalls[1].payload).toMatchObject({
+      status: 'finished',
+      paymentStatus: 'paid',
+      couponCode: 'EGAMES10',
+      discount: '10.00',
+    });
+    // 1 stock commit + 1 order update + 1 payment update + 1 coupons.usedCount increment
+    expect(updateCalls).toHaveLength(4);
+    expect(updateCalls[3].payload).toMatchObject({
+      usedCount: expect.anything(),
+      updatedAt: expect.any(Date),
+    });
+  });
+
+  it('does not increment coupon usage when late payment fails with stockUnavailable', async () => {
+    const selectQueue: unknown[][] = [
+      [
+        {
+          id: 'order-canceled',
+          userId: 'user-1',
+          status: 'canceled',
+          paymentStatus: 'failed',
+        },
+      ],
+      [{ productId: 'prod-1', price: '100.00', oldPrice: null, quantity: 3 }],
+      [{ id: 'prod-1', stockQuantity: 1 }], // insufficient stock
+      [
+        {
+          id: 'pay-1',
+          status: 'failed',
+          paidAt: null,
+          stripePaymentIntentId: null,
+          stripeChargeId: null,
+          installmentsCount: 1,
+        },
+      ],
+    ];
+    const updatePayloads: unknown[] = [];
+
+    const txMock = {
+      select: vi.fn(() => createSelectChain(selectQueue.shift() ?? [])),
+      update: vi.fn(() => ({
+        set: vi.fn((payload: unknown) => {
+          updatePayloads.push(payload);
+          return {
+            where: vi.fn().mockResolvedValue(undefined),
+          };
+        }),
+      })),
+    };
+
+    dbMock.transaction = vi.fn(async (cb: (tx: typeof txMock) => unknown) =>
+      cb(txMock),
+    );
+
+    const result = await repository.markOrderPaidFromStripe({
+      orderId: 'order-canceled',
+      stripePaymentIntentId: 'pi_late_no_stock',
+      couponCode: 'EGAMES10',
+    });
+
+    expect(result).toEqual({
+      confirmed: false,
+      stockUnavailable: true,
+      userId: 'user-1',
+    });
+    // Only the payment backfill/metadata update runs; no order finish and no coupon increment
+    expect(updatePayloads).toHaveLength(1);
+    expect(
+      updatePayloads.some((p) => 'usedCount' in (p as Record<string, unknown>)),
+    ).toBe(false);
+  });
 });

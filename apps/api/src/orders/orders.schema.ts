@@ -62,6 +62,7 @@ export const orders = pgTable(
     trackingCode: text('tracking_code'),
     total: numeric({ precision: 10, scale: 2 }).notNull(),
     discount: numeric({ precision: 10, scale: 2 }).default('0'),
+    couponCode: text('coupon_code'),
     paymentMethod: text('payment_method'),
     installmentsCount: integer('installments_count').notNull().default(1),
     installmentAmount: numeric('installment_amount', {
