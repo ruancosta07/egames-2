@@ -4,6 +4,7 @@ import {
   IsArray,
   IsIn,
   IsInt,
+  IsISO8601,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -66,9 +67,9 @@ export class ConfirmOrderDto {
   @Type(() => AddressDto)
   shipAddress?: AddressDto;
 
-  @ApiPropertyOptional({ example: '15/12/2026' })
+  @ApiPropertyOptional({ example: '2026-12-15T12:00:00.000Z' })
   @IsOptional()
-  @IsString()
+  @IsISO8601()
   orderDate?: string;
 
   @ApiPropertyOptional({ example: '15.00' })

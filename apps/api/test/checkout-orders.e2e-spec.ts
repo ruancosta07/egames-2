@@ -25,6 +25,11 @@ describe('Checkout, Stripe Webhook & Admin Orders (E2E)', () => {
       },
     ]),
     updateOrderStatus: vi.fn(),
+    confirmOrder: vi.fn().mockResolvedValue({
+      message: 'Pedido atualizado com sucesso',
+      orders: [],
+      cart: [],
+    }),
     updateOrderFulfillmentAdmin: vi.fn().mockResolvedValue({
       id: '550e8400-e29b-41d4-a716-446655440000',
       status: 'shipped',
@@ -141,5 +146,19 @@ describe('Checkout, Stripe Webhook & Admin Orders (E2E)', () => {
       .post(`/orders/${orderId}/checkout`)
       .send({ paymentMethod: 'crypto' })
       .expect(400);
+  });
+
+  it('PATCH /orders/:id/confirm delegates orderId and dto without admin userId', async () => {
+    const orderId = '550e8400-e29b-41d4-a716-446655440000';
+    const res = await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/confirm`)
+      .send({ paymentMethod: 'pix' })
+      .expect(200);
+
+    expect(res.body.message).toBe('Pedido atualizado com sucesso');
+    expect(ordersServiceMock.confirmOrder).toHaveBeenCalledWith(
+      orderId,
+      expect.objectContaining({ paymentMethod: 'pix' }),
+    );
   });
 });

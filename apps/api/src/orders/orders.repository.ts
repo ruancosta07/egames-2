@@ -16,10 +16,13 @@ import {
 import {
   ORDER_EXPIRATION_CANCEL_REASON,
   aggregateQuantitiesByProduct,
+  calculateItemsDiscountCents,
   getOrderExpirationDate,
   lockAndCommitReservedStockInTx,
   releaseExpiredOrderReservationsInTx,
   releaseSingleOrderReservationInTx,
+  removeConfirmedOrderItemsFromCartInTx,
+  toCents,
 } from '../database/stock-reservation.helper.js';
 
 export interface RequestedOrderItemInput {
@@ -53,11 +56,35 @@ export type CreateOrderResult =
     };
 
 export type ConfirmOrderResult =
-  | { status: 'confirmed' }
+  | { status: 'confirmed'; userId: string }
   | { status: 'not_found' }
   | { status: 'already_finished' }
   | { status: 'already_canceled' }
   | { status: 'expired' };
+
+export type UpdateOrderFulfillmentResult =
+  | {
+      status: 'updated';
+      order: typeof orders.$inferSelect;
+      previousFulfillmentStatus: FulfillmentStatus;
+    }
+  | { status: 'not_found' }
+  | { status: 'canceled_order' }
+  | { status: 'unpaid_order' };
+
+class InsufficientStockAbortError extends Error {
+  constructor(
+    public readonly details: {
+      productId: string;
+      title: string;
+      availableStock: number;
+      requestedQuantity: number;
+    },
+  ) {
+    super(`Insufficient stock for product ${details.productId}`);
+    this.name = 'InsufficientStockAbortError';
+  }
+}
 
 export type CancelOrderResult =
   | { status: 'canceled' }
@@ -83,145 +110,161 @@ export class OrdersRepository {
   }): Promise<CreateOrderResult> {
     const now = input.now ?? new Date();
 
-    return this.db.transaction(async (tx) => {
-      await releaseExpiredOrderReservationsInTx(tx, now);
+    await this.db.transaction((tx) =>
+      releaseExpiredOrderReservationsInTx(tx, now),
+    );
 
-      let itemsToReserve: RequestedOrderItemInput[];
-      if (input.requestedItems && input.requestedItems.length > 0) {
-        itemsToReserve = aggregateQuantitiesByProduct(input.requestedItems);
-      } else {
-        const [userCart] = await tx
-          .select({ id: carts.id })
-          .from(carts)
-          .where(eq(carts.userId, input.userId))
-          .limit(1);
+    try {
+      return await this.db.transaction(async (tx) => {
+        let itemsToReserve: RequestedOrderItemInput[];
+        if (input.requestedItems && input.requestedItems.length > 0) {
+          itemsToReserve = aggregateQuantitiesByProduct(input.requestedItems);
+        } else {
+          const [userCart] = await tx
+            .select({ id: carts.id })
+            .from(carts)
+            .where(eq(carts.userId, input.userId))
+            .limit(1);
 
-        if (!userCart) {
-          return { status: 'empty_cart' };
+          if (!userCart) {
+            return { status: 'empty_cart' };
+          }
+
+          const rows = await tx
+            .select({
+              productId: cartItems.productId,
+              quantity: cartItems.quantity,
+            })
+            .from(cartItems)
+            .where(eq(cartItems.cartId, userCart.id));
+
+          if (rows.length === 0) {
+            return { status: 'empty_cart' };
+          }
+
+          itemsToReserve = aggregateQuantitiesByProduct(rows);
         }
 
-        const rows = await tx
-          .select({
-            productId: cartItems.productId,
-            quantity: cartItems.quantity,
-          })
-          .from(cartItems)
-          .where(eq(cartItems.cartId, userCart.id));
+        const productIds = itemsToReserve.map((item) => item.productId);
+        const lockedProducts = await tx
+          .select()
+          .from(products)
+          .where(inArray(products.id, productIds))
+          .orderBy(asc(products.id))
+          .for('update');
 
-        if (rows.length === 0) {
-          return { status: 'empty_cart' };
+        const productMap = new Map(lockedProducts.map((p) => [p.id, p]));
+
+        for (const requested of itemsToReserve) {
+          const product = productMap.get(requested.productId);
+          if (!product) {
+            return {
+              status: 'product_not_found',
+              productId: requested.productId,
+            };
+          }
+          if (product.stockQuantity < requested.quantity) {
+            return {
+              status: 'insufficient_stock',
+              productId: product.id,
+              title: product.title,
+              availableStock: product.stockQuantity,
+              requestedQuantity: requested.quantity,
+            };
+          }
         }
 
-        itemsToReserve = aggregateQuantitiesByProduct(rows);
-      }
+        for (const requested of itemsToReserve) {
+          const product = productMap.get(requested.productId)!;
+          const [reserved] = await tx
+            .update(products)
+            .set({
+              stockQuantity: sql`${products.stockQuantity} - ${requested.quantity}`,
+              reservedQuantity: sql`${products.reservedQuantity} + ${requested.quantity}`,
+            })
+            .where(
+              and(
+                eq(products.id, requested.productId),
+                gte(products.stockQuantity, requested.quantity),
+              ),
+            )
+            .returning({ id: products.id });
 
-      const productIds = itemsToReserve.map((item) => item.productId);
-      const lockedProducts = await tx
-        .select()
-        .from(products)
-        .where(inArray(products.id, productIds))
-        .orderBy(asc(products.id))
-        .for('update');
+          if (!reserved) {
+            throw new InsufficientStockAbortError({
+              productId: product.id,
+              title: product.title,
+              availableStock: product.stockQuantity,
+              requestedQuantity: requested.quantity,
+            });
+          }
+        }
 
-      const productMap = new Map(lockedProducts.map((p) => [p.id, p]));
+        let totalCents = 0;
+        let discountCents = 0;
+        const orderItemsPayload = itemsToReserve.map((requested) => {
+          const product = productMap.get(requested.productId)!;
+          const priceCents = toCents(product.price);
+          const oldPriceCents =
+            product.oldPrice !== null && product.oldPrice !== undefined
+              ? toCents(product.oldPrice)
+              : priceCents;
 
-      for (const requested of itemsToReserve) {
-        const product = productMap.get(requested.productId);
-        if (!product) {
+          totalCents += priceCents * requested.quantity;
+          discountCents +=
+            Math.max(0, oldPriceCents - priceCents) * requested.quantity;
+
           return {
-            status: 'product_not_found',
-            productId: requested.productId,
-          };
-        }
-        if (product.stockQuantity < requested.quantity) {
-          return {
-            status: 'insufficient_stock',
             productId: product.id,
             title: product.title,
-            availableStock: product.stockQuantity,
-            requestedQuantity: requested.quantity,
+            price: product.price,
+            oldPrice: product.oldPrice,
+            images: product.images,
+            slug: product.slug,
+            quantity: requested.quantity,
           };
-        }
-      }
-
-      for (const requested of itemsToReserve) {
-        const product = productMap.get(requested.productId)!;
-        const [reserved] = await tx
-          .update(products)
-          .set({
-            stockQuantity: sql`${products.stockQuantity} - ${requested.quantity}`,
-            reservedQuantity: sql`${products.reservedQuantity} + ${requested.quantity}`,
-          })
-          .where(
-            and(
-              eq(products.id, requested.productId),
-              gte(products.stockQuantity, requested.quantity),
-            ),
-          )
-          .returning({ id: products.id });
-
-        if (!reserved) {
-          return {
-            status: 'insufficient_stock',
-            productId: product.id,
-            title: product.title,
-            availableStock: product.stockQuantity,
-            requestedQuantity: requested.quantity,
-          };
-        }
-      }
-
-      let totalSum = 0;
-      let discountSum = 0;
-      const orderItemsPayload = itemsToReserve.map((requested) => {
-        const product = productMap.get(requested.productId)!;
-        totalSum += Number(product.price) * requested.quantity;
-        discountSum +=
-          Number(product.oldPrice ?? product.price) * requested.quantity;
-
-        return {
-          productId: product.id,
-          title: product.title,
-          price: product.price,
-          oldPrice: product.oldPrice,
-          images: product.images,
-          slug: product.slug,
-          quantity: requested.quantity,
-        };
-      });
-
-      const reservedUntil = getOrderExpirationDate(now);
-      const [order] = await tx
-        .insert(orders)
-        .values({
-          userId: input.userId,
-          status: 'pending',
-          total: totalSum.toFixed(2),
-          discount: discountSum.toFixed(2),
-          reservedUntil,
-        })
-        .returning({
-          id: orders.id,
-          reservedUntil: orders.reservedUntil,
         });
 
-      await tx.insert(orderItems).values(
-        orderItemsPayload.map((item) => ({
-          orderId: order.id,
-          ...item,
-        })),
-      );
+        const reservedUntil = getOrderExpirationDate(now);
+        const [order] = await tx
+          .insert(orders)
+          .values({
+            userId: input.userId,
+            status: 'pending',
+            total: (totalCents / 100).toFixed(2),
+            discount: (discountCents / 100).toFixed(2),
+            reservedUntil,
+          })
+          .returning({
+            id: orders.id,
+            reservedUntil: orders.reservedUntil,
+          });
 
-      return {
-        status: 'created',
-        order,
-      };
-    });
+        await tx.insert(orderItems).values(
+          orderItemsPayload.map((item) => ({
+            orderId: order.id,
+            ...item,
+          })),
+        );
+
+        return {
+          status: 'created',
+          order,
+        };
+      });
+    } catch (error) {
+      if (error instanceof InsufficientStockAbortError) {
+        return {
+          status: 'insufficient_stock',
+          ...error.details,
+        };
+      }
+      throw error;
+    }
   }
 
   async confirmOrderWithStockCommit(
     orderId: string,
-    userId: string,
     data: ConfirmOrderData,
     now = new Date(),
   ): Promise<ConfirmOrderResult> {
@@ -229,11 +272,13 @@ export class OrdersRepository {
       const [existingOrder] = await tx
         .select({
           id: orders.id,
+          userId: orders.userId,
           status: orders.status,
           reservedUntil: orders.reservedUntil,
+          orderDate: orders.orderDate,
         })
         .from(orders)
-        .where(and(eq(orders.id, orderId), eq(orders.userId, userId)))
+        .where(eq(orders.id, orderId))
         .limit(1)
         .for('update');
 
@@ -274,46 +319,44 @@ export class OrdersRepository {
 
       await lockAndCommitReservedStockInTx(tx, items);
 
-      const itemsSubtotal = items.reduce(
-        (sum, item) => sum + Number(item.price) * item.quantity,
+      const itemsSubtotalCents = items.reduce(
+        (sum, item) => sum + toCents(item.price) * item.quantity,
         0,
       );
-      const itemsDiscount = items.reduce(
-        (sum, item) => sum + Number(item.oldPrice ?? item.price) * item.quantity,
-        0,
-      );
-      const shipTaxValue = data.shipTax ? Number(data.shipTax) : 0;
-      const authoritativeTotal = (itemsSubtotal + shipTaxValue).toFixed(2);
+      const itemsDiscountCents = calculateItemsDiscountCents(items);
+      const shipTaxCents = data.shipTax ? toCents(data.shipTax) : 0;
+      const authoritativeTotal = (
+        (itemsSubtotalCents + shipTaxCents) /
+        100
+      ).toFixed(2);
 
       await tx
         .update(orders)
         .set({
           status: 'finished',
+          paymentStatus: 'paid',
+          fulfillmentStatus: 'processing',
           reservedUntil: null,
           paymentMethod: data.paymentMethod,
           total: authoritativeTotal,
-          discount: itemsDiscount.toFixed(2),
+          discount: (itemsDiscountCents / 100).toFixed(2),
           ...(data.shipAddress !== undefined && {
             shipAddress: data.shipAddress,
           }),
-          ...(data.orderDate !== undefined && { orderDate: data.orderDate }),
+          orderDate: data.orderDate ?? existingOrder.orderDate ?? now.toISOString(),
           ...(data.shipTax !== undefined && {
-            shipTax: shipTaxValue.toFixed(2),
+            shipTax: (shipTaxCents / 100).toFixed(2),
           }),
         })
-        .where(and(eq(orders.id, orderId), eq(orders.userId, userId)));
+        .where(eq(orders.id, orderId));
 
-      const [userCart] = await tx
-        .select({ id: carts.id })
-        .from(carts)
-        .where(eq(carts.userId, userId))
-        .limit(1);
+      await removeConfirmedOrderItemsFromCartInTx(
+        tx,
+        existingOrder.userId,
+        items,
+      );
 
-      if (userCart) {
-        await tx.delete(cartItems).where(eq(cartItems.cartId, userCart.id));
-      }
-
-      return { status: 'confirmed' };
+      return { status: 'confirmed', userId: existingOrder.userId };
     });
   }
 
@@ -380,20 +423,58 @@ export class OrdersRepository {
       fulfillmentStatus?: FulfillmentStatus;
       trackingCode?: string;
     },
-  ) {
-    const [updated] = await this.db
-      .update(orders)
-      .set({
-        ...(data.fulfillmentStatus !== undefined && {
-          fulfillmentStatus: data.fulfillmentStatus,
-        }),
-        ...(data.trackingCode !== undefined && {
-          trackingCode: data.trackingCode,
-        }),
-      })
-      .where(eq(orders.id, orderId))
-      .returning();
+  ): Promise<UpdateOrderFulfillmentResult> {
+    return this.db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select({
+          id: orders.id,
+          status: orders.status,
+          paymentStatus: orders.paymentStatus,
+          fulfillmentStatus: orders.fulfillmentStatus,
+        })
+        .from(orders)
+        .where(eq(orders.id, orderId))
+        .limit(1)
+        .for('update');
 
-    return updated ?? null;
+      if (!existing) {
+        return { status: 'not_found' };
+      }
+
+      if (
+        data.fulfillmentStatus === 'shipped' ||
+        data.fulfillmentStatus === 'delivered'
+      ) {
+        if (
+          existing.status === 'canceled' ||
+          existing.fulfillmentStatus === 'canceled'
+        ) {
+          return { status: 'canceled_order' };
+        }
+
+        if (existing.paymentStatus !== 'paid') {
+          return { status: 'unpaid_order' };
+        }
+      }
+
+      const [updated] = await tx
+        .update(orders)
+        .set({
+          ...(data.fulfillmentStatus !== undefined && {
+            fulfillmentStatus: data.fulfillmentStatus,
+          }),
+          ...(data.trackingCode !== undefined && {
+            trackingCode: data.trackingCode,
+          }),
+        })
+        .where(eq(orders.id, orderId))
+        .returning();
+
+      return {
+        status: 'updated',
+        order: updated,
+        previousFulfillmentStatus: existing.fulfillmentStatus,
+      };
+    });
   }
 }

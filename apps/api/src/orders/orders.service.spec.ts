@@ -15,9 +15,11 @@ describe('OrdersService', () => {
   let usersServiceMock: {
     getCart: ReturnType<typeof vi.fn>;
     getOrders: ReturnType<typeof vi.fn>;
+    getAccount: ReturnType<typeof vi.fn>;
   };
   let mailServiceMock: {
     sendOrderConfirmationEmail: ReturnType<typeof vi.fn>;
+    sendOrderStatusEmail: ReturnType<typeof vi.fn>;
   };
 
   beforeEach(async () => {
@@ -26,13 +28,20 @@ describe('OrdersService', () => {
       createOrderWithStockReservation: vi.fn(),
       confirmOrderWithStockCommit: vi.fn(),
       cancelOrderAndReleaseStock: vi.fn(),
+      updateOrderFulfillment: vi.fn(),
     };
     usersServiceMock = {
       getCart: vi.fn().mockResolvedValue([]),
       getOrders: vi.fn().mockResolvedValue([]),
+      getAccount: vi.fn().mockResolvedValue({
+        id: 'customer-1',
+        email: 'customer@example.com',
+        name: 'Cliente',
+      }),
     };
     mailServiceMock = {
       sendOrderConfirmationEmail: vi.fn().mockResolvedValue(undefined),
+      sendOrderStatusEmail: vi.fn().mockResolvedValue(undefined),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -103,15 +112,16 @@ describe('OrdersService', () => {
     );
   });
 
-  it('confirms order inside 30-minute window, commits reserved stock, and sends email', async () => {
+  it('confirms order inside 30-minute window, commits reserved stock, and sends email to order owner', async () => {
     ordersRepositoryMock.confirmOrderWithStockCommit.mockResolvedValue({
       status: 'confirmed',
+      userId: 'customer-1',
     });
 
     const confirmedOrders = [
       {
         id: 'order-1',
-        userId: 'user-1',
+        userId: 'customer-1',
         status: 'finished',
         paymentMethod: 'pix',
         orderDate: '2026-12-02',
@@ -122,30 +132,30 @@ describe('OrdersService', () => {
     ];
     usersServiceMock.getOrders.mockResolvedValue(confirmedOrders);
     usersServiceMock.getCart.mockResolvedValue([]);
+    usersServiceMock.getAccount.mockResolvedValue({
+      id: 'customer-1',
+      email: 'cliente@example.com',
+      name: 'Maria',
+    });
 
-    const result = await service.confirmOrder(
-      {
-        id: 'user-1',
-        email: 'ruan@example.com',
-        name: 'Ruan',
-        role: 'client',
-      },
-      'order-1',
-      { paymentMethod: 'pix', orderDate: '2026-12-02' },
-    );
+    const result = await service.confirmOrder('order-1', {
+      paymentMethod: 'pix',
+      orderDate: '2026-12-02',
+    });
 
     expect(
       ordersRepositoryMock.confirmOrderWithStockCommit,
-    ).toHaveBeenCalledWith('order-1', 'user-1', {
+    ).toHaveBeenCalledWith('order-1', {
       paymentMethod: 'pix',
       shipAddress: undefined,
       orderDate: '2026-12-02',
       shipTax: undefined,
     });
+    expect(usersServiceMock.getAccount).toHaveBeenCalledWith('customer-1');
     expect(mailServiceMock.sendOrderConfirmationEmail).toHaveBeenCalledWith(
-      'ruan@example.com',
+      'cliente@example.com',
       {
-        customerName: 'Ruan',
+        customerName: 'Maria',
         orderId: 'order-1',
         paymentMethod: 'pix',
         orderDate: '2026-12-02',
@@ -167,16 +177,7 @@ describe('OrdersService', () => {
     });
 
     await expect(
-      service.confirmOrder(
-        {
-          id: 'user-1',
-          email: 'ruan@example.com',
-          name: 'Ruan',
-          role: 'client',
-        },
-        'order-1',
-        { paymentMethod: 'pix' },
-      ),
+      service.confirmOrder('order-1', { paymentMethod: 'pix' }),
     ).rejects.toThrow(ConflictException);
   });
 
@@ -201,13 +202,92 @@ describe('OrdersService', () => {
     );
   });
 
-  it('sweeps expired reservations on demand via sweepExpiredReservations', async () => {
+  it('sweeps expired reservations on demand via sweepExpiredReservations without setInterval lifecycle hooks', async () => {
     ordersRepositoryMock.cancelExpiredPendingOrders.mockResolvedValue(2);
+
+    expect('onModuleInit' in service).toBe(false);
+    expect('onModuleDestroy' in service).toBe(false);
 
     const count = await service.sweepExpiredReservations();
     expect(count).toBe(2);
     expect(ordersRepositoryMock.cancelExpiredPendingOrders).toHaveBeenCalledTimes(
       1,
     );
+  });
+
+  it('rejects marking canceled or unpaid orders as shipped or delivered', async () => {
+    ordersRepositoryMock.updateOrderFulfillment.mockResolvedValueOnce({
+      status: 'canceled_order',
+    });
+
+    await expect(
+      service.updateOrderFulfillmentAdmin('order-1', {
+        fulfillmentStatus: 'shipped',
+      }),
+    ).rejects.toThrow(ConflictException);
+
+    ordersRepositoryMock.updateOrderFulfillment.mockResolvedValueOnce({
+      status: 'unpaid_order',
+    });
+
+    await expect(
+      service.updateOrderFulfillmentAdmin('order-1', {
+        fulfillmentStatus: 'delivered',
+      }),
+    ).rejects.toThrow(ConflictException);
+  });
+
+  it('sends shipped email only when fulfillmentStatus transitions to shipped', async () => {
+    ordersRepositoryMock.updateOrderFulfillment.mockResolvedValueOnce({
+      status: 'updated',
+      previousFulfillmentStatus: 'processing',
+      order: {
+        id: 'order-1',
+        userId: 'customer-1',
+        fulfillmentStatus: 'shipped',
+        trackingCode: 'BR123',
+      },
+    });
+
+    await service.updateOrderFulfillmentAdmin('order-1', {
+      fulfillmentStatus: 'shipped',
+      trackingCode: 'BR123',
+    });
+    expect(mailServiceMock.sendOrderStatusEmail).toHaveBeenCalledTimes(1);
+
+    mailServiceMock.sendOrderStatusEmail.mockClear();
+    ordersRepositoryMock.updateOrderFulfillment.mockResolvedValueOnce({
+      status: 'updated',
+      previousFulfillmentStatus: 'shipped',
+      order: {
+        id: 'order-1',
+        userId: 'customer-1',
+        fulfillmentStatus: 'shipped',
+        trackingCode: 'BR999',
+      },
+    });
+
+    await service.updateOrderFulfillmentAdmin('order-1', {
+      fulfillmentStatus: 'shipped',
+      trackingCode: 'BR999',
+    });
+    expect(mailServiceMock.sendOrderStatusEmail).not.toHaveBeenCalled();
+
+    ordersRepositoryMock.updateOrderFulfillment.mockResolvedValueOnce({
+      status: 'updated',
+      previousFulfillmentStatus: 'shipped',
+      order: {
+        id: 'order-1',
+        userId: 'customer-1',
+        fulfillmentStatus: 'delivered',
+        trackingCode: 'BR999',
+      },
+    });
+
+    await service.updateOrderFulfillmentAdmin('order-1', {
+      fulfillmentStatus: 'delivered',
+      trackingCode: 'BR999',
+    });
+    expect(mailServiceMock.sendOrderStatusEmail).not.toHaveBeenCalled();
   });
 });

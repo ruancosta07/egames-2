@@ -120,7 +120,7 @@ describe('OrdersRepository', () => {
       userId: 'user-1',
       status: 'pending',
       total: '750.00',
-      discount: '900.00',
+      discount: '150.00',
       reservedUntil: new Date('2026-12-04T03:30:00.000Z'),
     });
     expect(insertedPayloads[1]).toEqual([
@@ -179,12 +179,13 @@ describe('OrdersRepository', () => {
     expect(insertFn).not.toHaveBeenCalled();
   });
 
-  it('commits reservation, recalculates server total, marks finished, and clears cart inside confirmOrderWithStockCommit', async () => {
+  it('commits reservation, recalculates server total and real discount, marks finished/paid/processing, and removes only ordered items from cart', async () => {
     const now = new Date('2026-12-04T03:10:00.000Z');
     const selectQueue: unknown[][] = [
       [
         {
           id: 'order-1',
+          userId: 'customer-1',
           status: 'pending',
           reservedUntil: new Date('2026-12-04T03:30:00.000Z'),
         },
@@ -201,7 +202,9 @@ describe('OrdersRepository', () => {
       [{ id: 'cart-1' }], // user cart lookup
     ];
     const updatePayloads: unknown[] = [];
-    const deleteWhere = vi.fn().mockResolvedValue(undefined);
+    const deleteWhere = vi.fn(() => ({
+      returning: vi.fn().mockResolvedValue([{ id: 'ci-1' }]),
+    }));
 
     const txMock = {
       select: vi.fn(() => createSelectChain(selectQueue.shift() ?? [])),
@@ -221,18 +224,20 @@ describe('OrdersRepository', () => {
 
     const outcome = await repository.confirmOrderWithStockCommit(
       'order-1',
-      'user-1',
       { paymentMethod: 'pix', shipTax: '20.00' },
       now,
     );
 
-    expect(outcome).toEqual({ status: 'confirmed' });
+    expect(outcome).toEqual({ status: 'confirmed', userId: 'customer-1' });
     expect(updatePayloads[1]).toMatchObject({
       status: 'finished',
+      paymentStatus: 'paid',
+      fulfillmentStatus: 'processing',
       reservedUntil: null,
       paymentMethod: 'pix',
       total: '520.00',
-      discount: '600.00',
+      discount: '100.00',
+      orderDate: now.toISOString(),
       shipTax: '20.00',
     });
     expect(deleteWhere).toHaveBeenCalledTimes(1);
@@ -244,6 +249,7 @@ describe('OrdersRepository', () => {
       [
         {
           id: 'order-1',
+          userId: 'customer-1',
           status: 'pending',
           reservedUntil: new Date('2026-12-04T03:30:00.000Z'),
         },
@@ -270,7 +276,6 @@ describe('OrdersRepository', () => {
 
     const outcome = await repository.confirmOrderWithStockCommit(
       'order-1',
-      'user-1',
       { paymentMethod: 'pix' },
       now,
     );
@@ -278,13 +283,19 @@ describe('OrdersRepository', () => {
     expect(outcome).toEqual({ status: 'expired' });
     expect(updatePayloads[0]).toMatchObject({
       status: 'canceled',
+      fulfillmentStatus: 'canceled',
       reservedUntil: null,
       cancelReason: 'Tempo limite de pagamento (30 minutos) expirado',
     });
-    expect(updatePayloads).toHaveLength(2); // order cancel + stock restoration
+    expect(updatePayloads[1]).toEqual({ paymentStatus: 'failed' });
+    expect(updatePayloads[2]).toEqual({
+      status: 'failed',
+      failureReason: 'Tempo limite de pagamento (30 minutos) expirado',
+    });
+    expect(updatePayloads).toHaveLength(4); // order cancel + paymentStatus + payments + stock restoration
   });
 
-  it('automatically cancels expired pending orders in batch and restores stock', async () => {
+  it('automatically cancels expired pending orders in batch, marks payments failed, and restores stock', async () => {
     const selectQueue: unknown[][] = [
       [{ id: 'order-exp-1' }, { id: 'order-exp-2' }], // expired orders FOR UPDATE SKIP LOCKED
       [
@@ -315,10 +326,78 @@ describe('OrdersRepository', () => {
     expect(canceledCount).toBe(2);
     expect(updatePayloads[0]).toMatchObject({
       status: 'canceled',
+      fulfillmentStatus: 'canceled',
       reservedUntil: null,
       cancelReason: 'Tempo limite de pagamento (30 minutos) expirado',
     });
-    // 1 batch order update + 2 product stock restoration updates
-    expect(updatePayloads).toHaveLength(3);
+    expect(updatePayloads[1]).toEqual({ paymentStatus: 'failed' });
+    expect(updatePayloads[2]).toEqual({
+      status: 'failed',
+      failureReason: 'Tempo limite de pagamento (30 minutos) expirado',
+    });
+    // 1 batch order cancel + 1 paymentStatus + 1 payments + 2 product stock restoration updates
+    expect(updatePayloads).toHaveLength(5);
+  });
+
+  it('aborts transaction and returns insufficient_stock if conditional stock update fails mid-loop', async () => {
+    const lockedProducts = [
+      {
+        id: 'prod-1',
+        title: 'Mouse',
+        price: '100.00',
+        oldPrice: null,
+        images: [],
+        slug: 'mouse',
+        stockQuantity: 5,
+      },
+      {
+        id: 'prod-2',
+        title: 'Teclado',
+        price: '200.00',
+        oldPrice: null,
+        images: [],
+        slug: 'teclado',
+        stockQuantity: 5,
+      },
+    ];
+    const selectQueue: unknown[][] = [[], lockedProducts];
+    let updateCall = 0;
+
+    const txMock = {
+      select: vi.fn(() => createSelectChain(selectQueue.shift() ?? [])),
+      update: vi.fn(() => ({
+        set: vi.fn(() => ({
+          where: vi.fn(() => ({
+            returning: vi.fn().mockImplementation(async () => {
+              updateCall += 1;
+              return updateCall === 1 ? [{ id: 'prod-1' }] : [];
+            }),
+          })),
+        })),
+      })),
+      insert: vi.fn(),
+    };
+    dbMock.transaction = vi.fn(async (cb: (tx: typeof txMock) => unknown) =>
+      cb(txMock),
+    );
+
+    const outcome = await repository.createOrderWithStockReservation({
+      userId: 'user-1',
+      requestedItems: [
+        { productId: 'prod-1', quantity: 1 },
+        { productId: 'prod-2', quantity: 1 },
+      ],
+    });
+
+    expect(outcome).toEqual({
+      status: 'insufficient_stock',
+      productId: 'prod-2',
+      title: 'Teclado',
+      availableStock: 5,
+      requestedQuantity: 1,
+    });
+    // Expired sweep tx + main order tx
+    expect(dbMock.transaction).toHaveBeenCalledTimes(2);
+    expect(txMock.insert).not.toHaveBeenCalled();
   });
 });

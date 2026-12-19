@@ -77,11 +77,10 @@ export class OrdersController {
   @UseGuards(AdminGuard)
   @Patch(':id/confirm')
   confirmOrder(
-    @CurrentUser() user: JwtUserPayload,
     @Param('id', ParseUUIDPipe) orderId: string,
     @Body() dto: ConfirmOrderDto,
   ) {
-    return this.ordersService.confirmOrder(user, orderId, dto);
+    return this.ordersService.confirmOrder(orderId, dto);
   }
 
   @ApiOperation({

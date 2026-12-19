@@ -4,11 +4,10 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  type OnModuleDestroy,
-  type OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { MailService } from '../common/services/mail.service.js';
-import type { JwtUserPayload } from '../common/types/auth.types.js';
+import { PaymentsService } from '../payments/payments.service.js';
 import { UsersService } from '../users/users.service.js';
 import {
   AdminListOrdersQueryDto,
@@ -18,39 +17,17 @@ import {
 } from './dto/orders.dto.js';
 import { OrdersRepository } from './orders.repository.js';
 
-const RESERVATION_SWEEP_INTERVAL_MS = 30_000;
-
 @Injectable()
-export class OrdersService implements OnModuleInit, OnModuleDestroy {
+export class OrdersService {
   private readonly logger = new Logger(OrdersService.name);
-  private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private isSweeping = false;
 
   constructor(
     private readonly ordersRepository: OrdersRepository,
     private readonly usersService: UsersService,
     private readonly mailService: MailService,
+    @Optional() private readonly paymentsService?: PaymentsService,
   ) {}
-
-  onModuleInit(): void {
-    const isTestEnv =
-      process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
-    if (isTestEnv) {
-      return;
-    }
-
-    this.sweepTimer = setInterval(() => {
-      void this.sweepExpiredReservations();
-    }, RESERVATION_SWEEP_INTERVAL_MS);
-    this.sweepTimer.unref();
-  }
-
-  onModuleDestroy(): void {
-    if (this.sweepTimer) {
-      clearInterval(this.sweepTimer);
-      this.sweepTimer = null;
-    }
-  }
 
   async sweepExpiredReservations(): Promise<number> {
     if (this.isSweeping) {
@@ -122,11 +99,7 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async confirmOrder(
-    user: JwtUserPayload,
-    orderId: string,
-    dto: ConfirmOrderDto,
-  ) {
+  async confirmOrder(orderId: string, dto: ConfirmOrderDto) {
     if (dto.shipTax !== undefined) {
       const parsedShipTax = Number(dto.shipTax);
       if (!Number.isFinite(parsedShipTax) || parsedShipTax < 0) {
@@ -136,7 +109,6 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
 
     const outcome = await this.ordersRepository.confirmOrderWithStockCommit(
       orderId,
-      user.id,
       {
         paymentMethod: dto.paymentMethod,
         shipAddress: dto.shipAddress,
@@ -163,26 +135,30 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    const [userOrders, cart] = await Promise.all([
-      this.usersService.getOrders(user.id),
-      this.usersService.getCart(user.id),
+    const [userOrders, cart, customerAccount] = await Promise.all([
+      this.usersService.getOrders(outcome.userId),
+      this.usersService.getCart(outcome.userId),
+      this.usersService.getAccount(outcome.userId).catch(() => null),
     ]);
 
     const confirmedOrder = userOrders.find((o) => o.id === orderId);
-    if (confirmedOrder) {
-      await this.mailService.sendOrderConfirmationEmail(user.email, {
-        customerName: user.name,
-        orderId: confirmedOrder.id,
-        paymentMethod: confirmedOrder.paymentMethod ?? dto.paymentMethod,
-        orderDate: confirmedOrder.orderDate ?? undefined,
-        items: confirmedOrder.items.map((item) => ({
-          title: item.title,
-          quantity: item.quantity,
-          price: item.price,
-        })),
-        total: confirmedOrder.total,
-        shipTax: confirmedOrder.shipTax ?? undefined,
-      });
+    if (confirmedOrder && customerAccount?.email) {
+      await this.mailService.sendOrderConfirmationEmail(
+        customerAccount.email,
+        {
+          customerName: customerAccount.name,
+          orderId: confirmedOrder.id,
+          paymentMethod: confirmedOrder.paymentMethod ?? dto.paymentMethod,
+          orderDate: confirmedOrder.orderDate ?? undefined,
+          items: confirmedOrder.items.map((item) => ({
+            title: item.title,
+            quantity: item.quantity,
+            price: item.price,
+          })),
+          total: confirmedOrder.total,
+          shipTax: confirmedOrder.shipTax ?? undefined,
+        },
+      );
     }
 
     return {
@@ -211,6 +187,8 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
     if (outcome.status === 'already_canceled') {
       throw new BadRequestException('Este pedido já está cancelado');
     }
+
+    await this.paymentsService?.expireOpenSessionsForOrder(orderId);
 
     const [userOrders, cart] = await Promise.all([
       this.usersService.getOrders(userId),
@@ -242,18 +220,33 @@ export class OrdersService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    const updated = await this.ordersRepository.updateOrderFulfillment(
+    const outcome = await this.ordersRepository.updateOrderFulfillment(
       orderId,
       dto,
     );
-    if (!updated) {
+    if (outcome.status === 'not_found') {
       throw new NotFoundException('Pedido não encontrado');
     }
 
-    if (
-      updated.fulfillmentStatus === 'shipped' ||
-      dto.trackingCode !== undefined
-    ) {
+    if (outcome.status === 'canceled_order') {
+      throw new ConflictException(
+        'Não é possível marcar um pedido cancelado como enviado ou entregue',
+      );
+    }
+
+    if (outcome.status === 'unpaid_order') {
+      throw new ConflictException(
+        'Não é possível marcar um pedido não pago como enviado ou entregue',
+      );
+    }
+
+    const updated = outcome.order;
+    const transitionedToShipped =
+      dto.fulfillmentStatus === 'shipped' &&
+      updated.fulfillmentStatus === 'shipped' &&
+      outcome.previousFulfillmentStatus !== 'shipped';
+
+    if (transitionedToShipped) {
       try {
         const account = await this.usersService.getAccount(updated.userId);
         if (account?.email) {
