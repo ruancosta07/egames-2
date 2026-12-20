@@ -434,7 +434,7 @@ describe('PaymentsService', () => {
     expect(result.total).toBe('209.90');
   });
 
-  it('increments coupon usage on checkout.session.completed webhook when couponCode is in metadata', async () => {
+  it('passes couponCode from checkout.session.completed metadata to markOrderPaidFromStripe without calling couponsService.incrementUsage separately', async () => {
     stripeServiceMock.constructWebhookEvent.mockReturnValue({
       id: 'evt_coupon_1',
       type: 'checkout.session.completed',
@@ -459,7 +459,15 @@ describe('PaymentsService', () => {
 
     await service.handleStripeWebhook(Buffer.from('{}'), 'sig_ok');
 
-    expect(couponsServiceMock.incrementUsage).toHaveBeenCalledWith('EGAMES10');
+    expect(
+      paymentsRepositoryMock.markOrderPaidFromStripe,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderId: 'order-1',
+        couponCode: 'EGAMES10',
+      }),
+    );
+    expect(couponsServiceMock.incrementUsage).not.toHaveBeenCalled();
   });
 
   it('applies 5% PIX discount, disables installments and configures pix options', async () => {
@@ -717,6 +725,42 @@ describe('PaymentsService', () => {
         installmentAmount: '100.00',
       }),
     );
+  });
+
+  it('passes couponCode from payment_intent.succeeded metadata to markOrderPaidFromStripe without calling couponsService.incrementUsage separately', async () => {
+    stripeServiceMock.constructWebhookEvent.mockReturnValue({
+      id: 'evt_pi_coupon',
+      type: 'payment_intent.succeeded',
+      data: {
+        object: {
+          id: 'pi_coupon',
+          amount: 18000,
+          amount_received: 18000,
+          latest_charge: {
+            id: 'ch_coupon',
+            payment_method_details: { type: 'card' },
+          },
+          metadata: { orderId: 'order-1', couponCode: 'EGAMES10' },
+        },
+      },
+    });
+    paymentsRepositoryMock.markOrderPaidFromStripe.mockResolvedValue({
+      confirmed: true,
+      userId: 'user-1',
+    });
+
+    await service.handleStripeWebhook(Buffer.from('{}'), 'sig_valid');
+
+    expect(
+      paymentsRepositoryMock.markOrderPaidFromStripe,
+    ).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderId: 'order-1',
+        stripePaymentIntentId: 'pi_coupon',
+        couponCode: 'EGAMES10',
+      }),
+    );
+    expect(couponsServiceMock.incrementUsage).not.toHaveBeenCalled();
   });
 
   it('automatically refunds late payment when canceled order lacks stock', async () => {

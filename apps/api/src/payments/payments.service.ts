@@ -669,6 +669,7 @@ export class PaymentsService {
       paymentMethod,
       amountPaid,
       extraDiscountCents,
+      couponCode: session.metadata?.couponCode,
       installmentsCount,
       installmentAmount,
     });
@@ -684,9 +685,6 @@ export class PaymentsService {
     }
 
     if (result.confirmed && result.userId) {
-      if (session.metadata?.couponCode) {
-        await this.couponsService.incrementUsage(session.metadata.couponCode);
-      }
       await this.sendConfirmationEmailIfPossible(result.userId, orderId);
     }
   }
@@ -775,6 +773,7 @@ export class PaymentsService {
         'card',
       amountPaid,
       extraDiscountCents,
+      couponCode: resolvedPi.metadata?.couponCode,
       installmentsCount,
       installmentAmount,
     });
@@ -789,11 +788,6 @@ export class PaymentsService {
     }
 
     if (result.confirmed && result.userId) {
-      if (resolvedPi.metadata?.couponCode) {
-        await this.couponsService.incrementUsage(
-          resolvedPi.metadata.couponCode,
-        );
-      }
       await this.sendConfirmationEmailIfPossible(result.userId, orderId);
     }
   }
