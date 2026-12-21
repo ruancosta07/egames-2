@@ -18,10 +18,23 @@ interface EmailLayoutProps {
   children: ReactNode;
 }
 
-const LOGO_URL =
-  'https://dpvbxbfpfnahmtbhcadf.supabase.co/storage/v1/object/public/products_images/game-controller%20(1).svg';
+function resolveLogoUrl(): string | undefined {
+  const emailLogoUrl = process.env.EMAIL_LOGO_URL?.trim();
+  if (emailLogoUrl) {
+    return emailLogoUrl;
+  }
+
+  const r2PublicUrl = process.env.R2_PUBLIC_URL?.trim();
+  if (r2PublicUrl) {
+    return `${r2PublicUrl.replace(/\/+$/, '')}/assets/logo.svg`;
+  }
+
+  return undefined;
+}
 
 export function EmailLayout({ preview, children }: EmailLayoutProps) {
+  const logoUrl = resolveLogoUrl();
+
   return (
     <Html lang="pt-BR">
       <Head />
@@ -30,14 +43,22 @@ export function EmailLayout({ preview, children }: EmailLayoutProps) {
         <Body className="bg-[#0F0F12] font-sans text-[#E4E4E7] m-0 py-10 px-4">
           <Container className="mx-auto max-w-[560px]">
             <Section className="mb-6 text-center">
-              <Img
-                src={LOGO_URL}
-                alt="Egames"
-                width={44}
-                height={44}
-                className="mx-auto"
-              />
-              <Text className="m-0 mt-2 text-lg font-bold tracking-wide text-white">
+              {logoUrl ? (
+                <Img
+                  src={logoUrl}
+                  alt="Egames"
+                  width={44}
+                  height={44}
+                  className="mx-auto"
+                />
+              ) : null}
+              <Text
+                className={
+                  logoUrl
+                    ? 'm-0 mt-2 text-lg font-bold tracking-wide text-white'
+                    : 'm-0 text-lg font-bold tracking-wide text-white'
+                }
+              >
                 EGAMES
               </Text>
             </Section>
