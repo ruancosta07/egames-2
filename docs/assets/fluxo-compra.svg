@@ -104,7 +104,7 @@
     <text x="824" y="404" font-size="12.5" fill="#78350F">Enfileira confirmação da compra</text>
   </g>
 
-  <!-- 7. Worker (React Email + Nodemailer) -->
+  <!-- 7. Worker (React Email + Amazon SES) -->
   <g filter="url(#shadow)">
     <rect x="752" y="476" width="324" height="88" rx="12" fill="#FAE8FF" stroke="#7E22CE" stroke-width="2" stroke-dasharray="7 5" />
     <rect x="774" y="504" width="36" height="26" rx="4" fill="#9333EA" />
