@@ -92,7 +92,7 @@ export class ProductsController {
   }
 
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Faz upload de imagens para o Supabase Storage (admin)' })
+  @ApiOperation({ summary: 'Faz upload de imagens para o Cloudflare R2 (admin)' })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
