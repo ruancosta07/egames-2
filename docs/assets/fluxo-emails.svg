@@ -43,7 +43,7 @@
     <text x="556" y="190" font-size="12" fill="#78350F">backoff exponencial</text>
   </g>
 
-  <!-- 4. EmailProcessor + Nodemailer -->
+  <!-- 4. EmailProcessor + Amazon SES -->
   <g filter="url(#shadow)">
     <rect x="776" y="114" width="308" height="104" rx="12" fill="#FAE8FF" stroke="#7E22CE" stroke-width="2" stroke-dasharray="7 5" />
     <rect x="796" y="144" width="36" height="26" rx="4" fill="#9333EA" />
