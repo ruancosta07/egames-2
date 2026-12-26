@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
-import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, sql } from 'drizzle-orm';
 import {
   cartItems,
   carts,
@@ -413,7 +413,7 @@ export class OrdersRepository {
         items: true,
         payments: true,
       },
-      orderBy: () => [desc(orders.createdAt)],
+      orderBy: { createdAt: 'desc' },
     });
   }
 
