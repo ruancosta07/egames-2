@@ -35,8 +35,9 @@ export class RedisService implements OnModuleDestroy {
     const redisUrl = process.env.REDIS_URL?.trim();
     const isTestEnv =
       process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
+    const useRedisInTests = process.env.E2E_USE_REDIS === 'true';
 
-    if (redisUrl && !isTestEnv) {
+    if (redisUrl && (!isTestEnv || useRedisInTests)) {
       this.client = new Redis(redisUrl, {
         lazyConnect: true,
         maxRetriesPerRequest: 2,
